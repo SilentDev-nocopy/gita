@@ -551,8 +551,25 @@ def cmd_commit(args: argparse.Namespace, config_path: Path | None = None) -> Non
 
 def cmd_status(_: argparse.Namespace, config_path: Path | None = None) -> None:
     require_repo()
-    result = git(["status"])
-    info((result.stdout or "").rstrip())
+    result = git(["status", "--porcelain", "-uall"])
+    files: list[str] = []
+    for line in (result.stdout or "").splitlines():
+        if len(line) < 4:
+            continue
+        name = line[3:]
+        if " -> " in name:
+            name = name.split(" -> ", 1)[1]
+        files.append(name)
+    info("\n".join(files) if files else "Working tree clean.")
+
+    commit = git(
+        ["log", "-1", "--date=short", "--pretty=format:%s%n%ad"],
+        check=False,
+    )
+    if commit.returncode == 0:
+        lines = (commit.stdout or "").splitlines()
+        if len(lines) >= 2 and lines[0].strip():
+            info(f"Last commit: {lines[0].strip()} ({lines[1].strip()})")
 
 
 def cmd_clone(args: argparse.Namespace, config_path: Path | None = None) -> None:
@@ -619,7 +636,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser("pull", help="Pull changes from origin")
     commit_parser = subparsers.add_parser("commit", help="Commit without pushing")
     commit_parser.add_argument("message", help="Commit message (in quotes)")
-    subparsers.add_parser("status", help="Show the repository status")
+    subparsers.add_parser("stat", help="List changed files and show the last commit")
     clone_parser = subparsers.add_parser("clone", help="Clone a repository over SSH")
     clone_parser.add_argument("repository", help="Repository name on Gitea")
     subparsers.add_parser("list", help="List repositories on Gitea")
@@ -633,7 +650,7 @@ COMMANDS = {
     "push": cmd_push,
     "pull": cmd_pull,
     "commit": cmd_commit,
-    "status": cmd_status,
+    "stat": cmd_status,
     "clone": cmd_clone,
     "list": cmd_list,
 }
@@ -642,7 +659,10 @@ COMMANDS = {
 def main(argv: list[str] | None = None) -> int:
     try:
         parser = build_parser()
-        args = parser.parse_args(argv)
+        arguments = list(sys.argv[1:] if argv is None else argv)
+        if arguments and arguments[0] == "status":
+            arguments[0] = "stat"  # legacy alias, hidden from help
+        args = parser.parse_args(arguments)
         if args.command == "help":
             parser.print_help()
             return 0

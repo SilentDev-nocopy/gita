@@ -46,7 +46,7 @@ before using `gita init`.
 | `gita push [--to gitea\|github\|both]` | `git add -A`, ask for a commit message, commit, then ask where to push: `1` Gitea only, `2` GitHub only (archive), `3` both (default) |
 | `gita commit "MESSAGE"` | `git add -A` and commit without pushing |
 | `gita pull` | Pull changes from `origin` |
-| `gita status` | Show `git status` |
+| `gita stat` | List changed files (one per line) and show the last commit message with its date; `gita status` still works as a hidden alias |
 | `gita clone NAME` | Clone over SSH into a directory named after the repository |
 | `gita list` | List repositories owned by the configured owner with public/private visibility |
 | `gita help` | Show the same help text as `gita --help` |

@@ -29,6 +29,8 @@ def make_git(
     pushurls: list[str] | None = None,
     staged: bool = True,
     upstream: bool = False,
+    status_files: list[str] | None = None,
+    last_commit: tuple[str, str] | None = None,
 ):
     calls: list[list[str]] = []
 
@@ -44,6 +46,16 @@ def make_git(
             return completed(args, 0, remote_url + "\n")
         if args[:3] == ["config", "--get-all", "remote.origin.pushurl"]:
             return completed(args, 0, "".join(f"{u}\n" for u in (pushurls or [])))
+        if args[:2] == ["status", "--porcelain"]:
+            files = status_files if status_files is not None else [
+                " M language_syntax.txt",
+                "?? vscode_syntax_coloring.txt",
+            ]
+            return completed(args, 0, "".join(f"{line}\n" for line in files))
+        if args[:1] == ["log"]:
+            if last_commit is None:
+                return completed(args, 128, "", "no commits yet\n")
+            return completed(args, 0, f"{last_commit[0]}\n{last_commit[1]}\n")
         if args[0] == "diff" and "--quiet" in args:
             return completed(args, 1 if staged else 0)
         if "@{upstream}" in args:
@@ -353,31 +365,84 @@ class BasicCommandTests(GitaTestCase):
         self.assertFalse(any(c and c[0] == "push" for c in calls))
         self.assertIn("push", out)
 
-    def test_status_and_pull(self) -> None:
+    def test_stat_lists_file_names_and_last_commit(self) -> None:
+        self.write_config()
+        fake, calls = make_git(
+            remote_url="gitea:SilentDev/Repo.git",
+            upstream=True,
+            last_commit=("Make setup hints easier to read", "2026-11-28"),
+        )
+        with patch.object(gita, "git", side_effect=fake):
+            code, out, err = self.run_cli(["stat"])
+        self.assertEqual(code, 0, err)
+        self.assertIn(["status", "--porcelain", "-uall"], calls)
+        self.assertIn("language_syntax.txt", out)
+        self.assertIn("vscode_syntax_coloring.txt", out)
+        self.assertIn("Last commit: Make setup hints easier to read (2026-11-28)", out)
+        self.assertNotIn("On branch", out)
+        self.assertNotIn("up to date", out)
+        self.assertNotIn("Changes not staged", out)
+        self.assertNotIn(" M ", out)
+        self.assertNotIn("??", out)
+
+    def test_stat_with_clean_tree(self) -> None:
+        self.write_config()
+        fake, _ = make_git(status_files=[], last_commit=("Initial release", "2026-11-27"))
+        with patch.object(gita, "git", side_effect=fake):
+            code, out, err = self.run_cli(["stat"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("Working tree clean.", out)
+        self.assertIn("Last commit: Initial release (2026-11-27)", out)
+
+    def test_stat_without_commits_skips_last_commit_line(self) -> None:
+        self.write_config()
+        fake, _ = make_git()
+        with patch.object(gita, "git", side_effect=fake):
+            code, out, err = self.run_cli(["stat"])
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("Last commit:", out)
+
+    def test_stat_hides_renamed_source_path(self) -> None:
+        self.write_config()
+        fake, _ = make_git(status_files=["R  old_name.txt -> new_name.txt"])
+        with patch.object(gita, "git", side_effect=fake):
+            code, out, err = self.run_cli(["stat"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("new_name.txt", out)
+        self.assertNotIn("old_name.txt", out)
+
+    def test_status_alias_still_works(self) -> None:
         self.write_config()
         fake, calls = make_git(remote_url="gitea:SilentDev/Repo.git", upstream=True)
         with patch.object(gita, "git", side_effect=fake):
             code, out, err = self.run_cli(["status"])
             self.assertEqual(code, 0, err)
-            self.assertIn("done", out)
-            self.assertIn(["status"], calls)
+            self.assertIn("language_syntax.txt", out)
+            self.assertIn(["status", "--porcelain", "-uall"], calls)
 
-            code, out, err = self.run_cli(["pull"])
+            code, _, err = self.run_cli(["pull"])
             self.assertEqual(code, 0, err)
             self.assertIn(["pull"], calls)
+
+    def test_status_is_hidden_from_help(self) -> None:
+        self.write_config()
+        code, out, err = self.run_cli(["help"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("stat", out)
+        self.assertNotIn("  status", out)
 
     def test_not_a_git_repo_error(self) -> None:
         self.write_config()
         fake, _ = make_git(repo=False)
         with patch.object(gita, "git", side_effect=fake):
-            code, _, err = self.run_cli(["status"])
+            code, _, err = self.run_cli(["stat"])
         self.assertEqual(code, 1)
         self.assertIn("not a Git repository", err)
 
     def test_git_missing_error(self) -> None:
         self.write_config()
         with patch.object(gita.shutil, "which", return_value=None):
-            code, _, err = self.run_cli(["status"])
+            code, _, err = self.run_cli(["stat"])
         self.assertEqual(code, 1)
         self.assertIn("Git is not installed", err)
 

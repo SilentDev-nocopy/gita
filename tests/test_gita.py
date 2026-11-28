@@ -1,0 +1,480 @@
+"""Automated tests for the Gita commands (no network and no real git)."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+import urllib.error
+import urllib.parse
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+import gita
+
+
+def completed(args: list[str], rc: int = 0, out: str = "", err: str = "") -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(args, rc, out, err)
+
+
+def make_git(
+    *,
+    repo: bool = True,
+    root: Path | None = None,
+    remote_url: str | None = None,
+    pushurls: list[str] | None = None,
+    staged: bool = True,
+    upstream: bool = False,
+):
+    calls: list[list[str]] = []
+
+    def fake(args, check: bool = True, cwd=None):
+        calls.append(list(args))
+        if args[:2] == ["rev-parse", "--is-inside-work-tree"]:
+            return completed(args, 0 if repo else 128, "true\n" if repo else "")
+        if args[:2] == ["rev-parse", "--show-toplevel"]:
+            return completed(args, 0, f"{root or Path.cwd()}\n")
+        if args[:2] == ["remote", "get-url"]:
+            if remote_url is None:
+                return completed(args, 2, "", "no such remote\n")
+            return completed(args, 0, remote_url + "\n")
+        if args[:3] == ["config", "--get-all", "remote.origin.pushurl"]:
+            return completed(args, 0, "".join(f"{u}\n" for u in (pushurls or [])))
+        if args[0] == "diff" and "--quiet" in args:
+            return completed(args, 1 if staged else 0)
+        if "@{upstream}" in args:
+            return completed(args, 0 if upstream else 128, "origin/main\n" if upstream else "")
+        if args[:2] == ["rev-parse", "--abbrev-ref"]:
+            return completed(args, 0, "main\n")
+        if args[0] == "clone":
+            (Path.cwd() / args[-1]).mkdir(parents=True, exist_ok=True)
+        return completed(args, 0, "done\n")
+
+    return fake, calls
+
+
+class FakeResponse:
+    def __init__(self, payload) -> None:
+        self.payload = payload
+
+    def read(self) -> bytes:
+        return json.dumps(self.payload).encode("utf-8")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args) -> bool:
+        return False
+
+
+class GitaTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.config_path = self.base / "config.json"
+        env = patch.dict(os.environ, {"GITA_CONFIG": str(self.config_path)})
+        env.start()
+        self.addCleanup(env.stop)
+
+        self.workdir = self.base / "work"
+        self.workdir.mkdir()
+        previous = Path.cwd()
+        os.chdir(self.workdir)
+        self.addCleanup(lambda: os.chdir(previous))
+
+        self.config = {
+            "url": "http://gitea.test/",
+            "owner": "SilentDev",
+            "ssh_host": "gitea",
+            "token": "secret-token-123",
+        }
+
+    def write_config(self) -> None:
+        gita.save_config(self.config_path, self.config)
+
+    def run_cli(self, argv: list[str]):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = gita.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+
+class SetupTests(GitaTestCase):
+    def test_setup_saves_config_and_hides_token(self) -> None:
+        with (
+            patch(
+                "builtins.input",
+                side_effect=["http://gitea.test", "Alice", "home-gitea"],
+            ),
+            patch("getpass.getpass", return_value="super-secret"),
+            patch.object(gita.GiteaClient, "get_user", return_value={"login": "Alice"}),
+        ):
+            code, out, err = self.run_cli(["setup"])
+
+        self.assertEqual(code, 0, err)
+        config = json.loads(self.config_path.read_text(encoding="utf-8"))
+        self.assertEqual(config["url"], "http://gitea.test")
+        self.assertEqual(config["owner"], "Alice")
+        self.assertEqual(config["ssh_host"], "home-gitea")
+        self.assertEqual(config["token"], "super-secret")
+        self.assertEqual(self.config_path.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn("super-secret", out + err)
+
+    def test_setup_uses_custom_values_and_rejects_bad_url(self) -> None:
+        with (
+            patch("builtins.input", side_effect=["ftp://gitea.example"]),
+            patch("getpass.getpass", return_value="token"),
+        ):
+            code, _, err = self.run_cli(["setup"])
+        self.assertEqual(code, 1)
+        self.assertIn("http://", err)
+        self.assertFalse(self.config_path.exists())
+
+    def test_setup_rejects_empty_values(self) -> None:
+        with patch("builtins.input", side_effect=[""]), patch(
+            "getpass.getpass", return_value="token"
+        ):
+            code, _, err = self.run_cli(["setup"])
+        self.assertEqual(code, 1)
+        self.assertIn("cannot be empty", err)
+        self.assertFalse(self.config_path.exists())
+
+    def test_missing_config_gives_setup_hint(self) -> None:
+        code, _, err = self.run_cli(["list"])
+        self.assertEqual(code, 1)
+        self.assertIn("gita setup", err)
+
+
+class HelpTests(GitaTestCase):
+    def test_help_command_matches_help_flag(self) -> None:
+        flag_out, flag_err = io.StringIO(), io.StringIO()
+        with redirect_stdout(flag_out), redirect_stderr(flag_err):
+            with self.assertRaises(SystemExit) as caught:
+                gita.main(["--help"])
+        self.assertEqual(caught.exception.code, 0)
+
+        code, command_out, command_err = self.run_cli(["help"])
+        self.assertEqual(code, 0)
+        self.assertEqual(command_err, "")
+        self.assertEqual(command_out, flag_out.getvalue())
+
+
+class InitTests(GitaTestCase):
+    def test_init_creates_repo_and_sets_ssh_origin(self) -> None:
+        self.write_config()
+        fake, calls = make_git(repo=False)
+        with (
+            patch.object(gita, "git", side_effect=fake),
+            patch.object(gita.GiteaClient, "repo_exists", return_value=False),
+            patch.object(gita.GiteaClient, "create_repo", return_value={}) as create,
+        ):
+            code, out, err = self.run_cli(["init", "Veroxin"])
+
+        self.assertEqual(code, 0, err)
+        create.assert_called_once_with("SilentDev", "Veroxin", private=False)
+        self.assertIn(["init", "-b", "main"], calls)
+        self.assertIn(["remote", "add", "origin", "gitea:SilentDev/Veroxin.git"], calls)
+        self.assertIn("public", out)
+
+    def test_init_does_not_recreate_existing_remote_repo(self) -> None:
+        self.write_config()
+        fake, calls = make_git()
+        with (
+            patch.object(gita, "git", side_effect=fake),
+            patch.object(gita.GiteaClient, "repo_exists", return_value=True),
+            patch.object(gita.GiteaClient, "create_repo") as create,
+        ):
+            code, out, err = self.run_cli(["init", "Veroxin"])
+
+        self.assertEqual(code, 0, err)
+        create.assert_not_called()
+        self.assertIn("already exists", out)
+        self.assertIn(["remote", "add", "origin", "gitea:SilentDev/Veroxin.git"], calls)
+
+    def test_init_updates_existing_origin(self) -> None:
+        self.write_config()
+        fake, calls = make_git(remote_url="git@gitea:Other/Veroxin.git")
+        with (
+            patch.object(gita, "git", side_effect=fake),
+            patch.object(gita.GiteaClient, "repo_exists", return_value=True),
+        ):
+            code, _, err = self.run_cli(["init", "Veroxin"])
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("remote add", " ".join(" ".join(c) for c in calls))
+        self.assertIn(
+            ["remote", "set-url", "origin", "gitea:SilentDev/Veroxin.git"], calls
+        )
+
+    def test_init_refuses_to_run_inside_another_repo(self) -> None:
+        self.write_config()
+        fake, _ = make_git(root=self.base / "other")
+        with (
+            patch.object(gita, "git", side_effect=fake),
+            patch.object(gita.GiteaClient, "repo_exists", return_value=True),
+        ):
+            code, _, err = self.run_cli(["init", "Veroxin"])
+        self.assertEqual(code, 1)
+        self.assertIn("another Git repository", err)
+
+
+class PushTests(GitaTestCase):
+    PRIMARY = "gitea:SilentDev/Repo.git"
+    ARCHIVE = "https://github.com/SilentDev/Repo.git"
+
+    def fake_both(self, **kwargs):
+        return make_git(
+            remote_url=self.PRIMARY,
+            pushurls=[self.PRIMARY, self.ARCHIVE],
+            **kwargs,
+        )
+
+    def test_push_asks_target_commits_and_pushes_to_both(self) -> None:
+        self.write_config()
+        fake, calls = self.fake_both(staged=True, upstream=False)
+        with patch.object(gita, "git", side_effect=fake), patch(
+            "builtins.input", side_effect=["3", "New feature"]
+        ):
+            code, _, err = self.run_cli(["push"])
+        self.assertEqual(code, 0, err)
+        self.assertIn(["add", "-A"], calls)
+        self.assertIn(["commit", "-m", "New feature"], calls)
+        self.assertIn(["push", self.PRIMARY, "main"], calls)
+        self.assertIn(["push", self.ARCHIVE, "main"], calls)
+        self.assertIn(["branch", "--set-upstream-to", "origin/main", "main"], calls)
+
+    def test_push_gitea_only_does_not_touch_github(self) -> None:
+        self.write_config()
+        fake, calls = self.fake_both(staged=False, upstream=True)
+        with patch.object(gita, "git", side_effect=fake), patch(
+            "builtins.input", side_effect=["1"]
+        ):
+            code, _, err = self.run_cli(["push"])
+        self.assertEqual(code, 0, err)
+        self.assertIn(["push", self.PRIMARY, "main"], calls)
+        self.assertNotIn(["push", self.ARCHIVE, "main"], calls)
+
+    def test_push_github_only_via_flag(self) -> None:
+        self.write_config()
+        fake, calls = self.fake_both(staged=False, upstream=True)
+        with patch.object(gita, "git", side_effect=fake):
+            code, _, err = self.run_cli(["push", "--to", "github"])
+        self.assertEqual(code, 0, err)
+        self.assertIn(["push", self.ARCHIVE, "main"], calls)
+        self.assertNotIn(["push", self.PRIMARY, "main"], calls)
+
+    def test_push_both_without_changes_still_pushes_existing_commits(self) -> None:
+        self.write_config()
+        fake, calls = self.fake_both(staged=False, upstream=True)
+        with patch.object(gita, "git", side_effect=fake):
+            code, out, err = self.run_cli(["push", "--to", "both"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("No changes to commit", out)
+        self.assertFalse(any(c and c[0] == "commit" for c in calls))
+        self.assertIn(["push", self.PRIMARY, "main"], calls)
+        self.assertIn(["push", self.ARCHIVE, "main"], calls)
+
+    def test_push_github_without_archive_url_fails_clearly(self) -> None:
+        self.write_config()
+        fake, _ = make_git(
+            remote_url=self.PRIMARY, pushurls=[self.PRIMARY], staged=False, upstream=True
+        )
+        with patch.object(gita, "git", side_effect=fake), patch(
+            "builtins.input", side_effect=["2"]
+        ):
+            code, _, err = self.run_cli(["push"])
+        self.assertEqual(code, 1)
+        self.assertIn("No GitHub push URL", err)
+
+    def test_push_both_without_archive_url_warns_and_uses_gitea(self) -> None:
+        self.write_config()
+        fake, calls = make_git(
+            remote_url=self.PRIMARY, pushurls=[self.PRIMARY], staged=False, upstream=True
+        )
+        with patch.object(gita, "git", side_effect=fake):
+            code, _, err = self.run_cli(["push", "--to", "both"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("No GitHub push URL", err)
+        self.assertIn(["push", self.PRIMARY, "main"], calls)
+
+    def test_push_rejects_invalid_choice(self) -> None:
+        self.write_config()
+        fake, _ = self.fake_both(staged=False, upstream=True)
+        with patch.object(gita, "git", side_effect=fake), patch(
+            "builtins.input", side_effect=["9"]
+        ):
+            code, _, err = self.run_cli(["push"])
+        self.assertEqual(code, 1)
+        self.assertIn("Invalid choice", err)
+
+    def test_failed_target_does_not_block_the_other_one(self) -> None:
+        self.write_config()
+        fake, calls = self.fake_both(staged=False, upstream=True)
+
+        def failing(args, check: bool = True, cwd=None):
+            if args[:1] == ["push"] and args[1] == self.PRIMARY:
+                return completed(args, 1, "", "permission denied")
+            return fake(args, check=check, cwd=cwd)
+
+        with patch.object(gita, "git", side_effect=failing):
+            code, _, err = self.run_cli(["push", "--to", "both"])
+        self.assertEqual(code, 1)
+        self.assertIn("Push failed for: Gitea", err)
+        self.assertIn(["push", self.ARCHIVE, "main"], calls)
+
+    def test_push_without_origin_fails_clearly(self) -> None:
+        self.write_config()
+        fake, _ = make_git(remote_url=None)
+        with patch.object(gita, "git", side_effect=fake):
+            code, _, err = self.run_cli(["push", "--to", "gitea"])
+        self.assertEqual(code, 1)
+        self.assertIn("There is no 'origin' remote", err)
+
+
+class BasicCommandTests(GitaTestCase):
+    def test_commit_does_not_push(self) -> None:
+        self.write_config()
+        fake, calls = make_git()
+        with patch.object(gita, "git", side_effect=fake):
+            code, out, err = self.run_cli(["commit", "Initial commit"])
+        self.assertEqual(code, 0, err)
+        self.assertIn(["commit", "-m", "Initial commit"], calls)
+        self.assertFalse(any(c and c[0] == "push" for c in calls))
+        self.assertIn("push", out)
+
+    def test_status_and_pull(self) -> None:
+        self.write_config()
+        fake, calls = make_git(remote_url="gitea:SilentDev/Repo.git", upstream=True)
+        with patch.object(gita, "git", side_effect=fake):
+            code, out, err = self.run_cli(["status"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("done", out)
+            self.assertIn(["status"], calls)
+
+            code, out, err = self.run_cli(["pull"])
+            self.assertEqual(code, 0, err)
+            self.assertIn(["pull"], calls)
+
+    def test_not_a_git_repo_error(self) -> None:
+        self.write_config()
+        fake, _ = make_git(repo=False)
+        with patch.object(gita, "git", side_effect=fake):
+            code, _, err = self.run_cli(["status"])
+        self.assertEqual(code, 1)
+        self.assertIn("not a Git repository", err)
+
+    def test_git_missing_error(self) -> None:
+        self.write_config()
+        with patch.object(gita.shutil, "which", return_value=None):
+            code, _, err = self.run_cli(["status"])
+        self.assertEqual(code, 1)
+        self.assertIn("Git is not installed", err)
+
+
+class CloneAndListTests(GitaTestCase):
+    def test_clone_uses_ssh_url_and_refuses_existing_directory(self) -> None:
+        self.write_config()
+        fake, calls = make_git(repo=False)
+        with patch.object(gita, "git", side_effect=fake):
+            code, out, err = self.run_cli(["clone", "Resiris"])
+        self.assertEqual(code, 0, err)
+        self.assertIn(["clone", "gitea:SilentDev/Resiris.git", "Resiris"], calls)
+        self.assertIn("cloned", out)
+
+        with patch.object(gita, "git", side_effect=fake):
+            code, _, err = self.run_cli(["clone", "Resiris"])
+        self.assertEqual(code, 1)
+        self.assertIn("already exists", err)
+
+    def test_list_shows_names_and_visibility(self) -> None:
+        self.write_config()
+        repos = [
+            {"name": "Veroxin", "private": False, "owner": {"login": "SilentDev"}},
+            {"name": "Secret", "private": True, "owner": {"login": "SilentDev"}},
+            {"name": "Other", "private": False, "owner": {"login": "Someone"}},
+        ]
+        def fake_request(self, method, path, payload=None, allow_404=False):
+            if path.startswith("/api/v1/user/repos"):
+                return repos
+            return None
+
+        with patch.object(gita.GiteaClient, "_request", fake_request):
+            code, out, err = self.run_cli(["list"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("Veroxin", out)
+        self.assertIn("public", out)
+        self.assertIn("Secret", out)
+        self.assertIn("private", out)
+        self.assertNotIn("Other", out)
+
+
+class GiteaApiTests(GitaTestCase):
+    def test_repo_exists_and_create_endpoints(self) -> None:
+        requests: list[tuple[str, str, dict]] = []
+
+        def fake_urlopen(request, timeout=None):
+            path = urllib.parse.urlparse(request.full_url).path
+            method = request.method
+            payload = json.loads(request.data) if request.data else {}
+            requests.append((method, path, payload))
+
+            if path == "/api/v1/repos/SilentDev/Veroxin":
+                raise urllib.error.HTTPError(
+                    request.full_url, 404, "Not Found", {}, io.BytesIO(b"")
+                )
+            if path == "/api/v1/user":
+                return FakeResponse({"login": "SilentDev"})
+            return FakeResponse({"name": "Veroxin"})
+
+        client = gita.GiteaClient("http://gitea.test/", "token", urlopen=fake_urlopen)
+        self.assertFalse(client.repo_exists("SilentDev", "Veroxin"))
+        client.create_repo("SilentDev", "Veroxin")
+
+        self.assertIn(("GET", "/api/v1/repos/SilentDev/Veroxin", {}), requests)
+        create = [item for item in requests if item[0] == "POST"]
+        self.assertEqual(len(create), 1)
+        self.assertEqual(create[0][1], "/api/v1/user/repos")
+        self.assertEqual(create[0][2]["name"], "Veroxin")
+        self.assertFalse(create[0][2]["private"])
+        self.assertFalse(create[0][2]["auto_init"])
+
+    def test_create_repo_in_organization(self) -> None:
+        paths: list[str] = []
+
+        def fake_urlopen(request, timeout=None):
+            paths.append(urllib.parse.urlparse(request.full_url).path)
+            if request.method == "GET":
+                return FakeResponse({"login": "SilentDev"})
+            return FakeResponse({"name": "NewRepo"})
+
+        client = gita.GiteaClient("http://gitea.test", "token", urlopen=fake_urlopen)
+        client.create_repo("MyOrg", "NewRepo")
+        self.assertIn("/api/v1/org/MyOrg/repos", paths)
+
+    def test_token_and_network_errors_are_english(self) -> None:
+        def unauthorized(request, timeout=None):
+            raise urllib.error.HTTPError(
+                request.full_url, 401, "Unauthorized", {}, io.BytesIO(b"")
+            )
+
+        client = gita.GiteaClient("http://gitea.test", "token", urlopen=unauthorized)
+        with self.assertRaises(gita.GitaError) as caught:
+            client.get_user()
+        self.assertIn("token", str(caught.exception).lower())
+
+        def offline(request, timeout=None):
+            raise urllib.error.URLError("connection refused")
+
+        client = gita.GiteaClient("http://gitea.test", "token", urlopen=offline)
+        with self.assertRaises(gita.GitaError) as caught:
+            client.get_user()
+        self.assertIn("unreachable", str(caught.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

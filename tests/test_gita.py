@@ -112,7 +112,7 @@ class SetupTests(GitaTestCase):
                 "builtins.input",
                 side_effect=["http://gitea.test", "Alice", "home-gitea"],
             ),
-            patch("getpass.getpass", return_value="super-secret"),
+            patch("getpass.getpass", return_value="super-secret") as getpass_mock,
             patch.object(gita.GiteaClient, "get_user", return_value={"login": "Alice"}),
         ):
             code, out, err = self.run_cli(["setup"])
@@ -125,6 +125,10 @@ class SetupTests(GitaTestCase):
         self.assertEqual(config["token"], "super-secret")
         self.assertEqual(self.config_path.stat().st_mode & 0o777, 0o600)
         self.assertNotIn("super-secret", out + err)
+        self.assertIn("Hint: the address you open in your browser", out)
+        self.assertIn("Hint: your Gitea username", out)
+        self.assertIn("Hint: the Host entry in ~/.ssh/config", out)
+        self.assertIn("Generate Token", getpass_mock.call_args.args[0])
 
     def test_setup_uses_custom_values_and_rejects_bad_url(self) -> None:
         with (

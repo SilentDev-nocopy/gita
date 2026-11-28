@@ -361,8 +361,9 @@ def open_in_vscode() -> None:
 # ---------------------------------------------------------------------------
 
 
-def prompt_required(label: str) -> str:
-    """Ask for a value that cannot be left empty."""
+def prompt_required(label: str, hint: str) -> str:
+    """Ask for a value that cannot be left empty, with a short hint."""
+    info(f"  Hint: {hint}")
     try:
         value = input(f"{label}: ").strip()
     except EOFError:
@@ -374,11 +375,25 @@ def prompt_required(label: str) -> str:
 
 def cmd_setup(_: argparse.Namespace, config_path: Path | None = None) -> None:
     path = config_path or get_config_path()
-    url = normalize_url(prompt_required("Gitea web/API URL"))
-    owner = prompt_required("Gitea user/owner")
-    ssh_host = prompt_required("SSH host alias")
+    info("Enter your self-hosted Gitea details:")
+    url = normalize_url(
+        prompt_required(
+            "Gitea web/API URL",
+            "the address you open in your browser, e.g. http://gitea.example.com:3000",
+        )
+    )
+    owner = prompt_required(
+        "Gitea user/owner",
+        "your Gitea username (Settings -> Profile, or the part after / in your profile URL)",
+    )
+    ssh_host = prompt_required(
+        "SSH host alias",
+        "the Host entry in ~/.ssh/config, e.g. gitea (check with: cat ~/.ssh/config)",
+    )
     try:
-        token = getpass.getpass("Gitea API token: ").strip()
+        token = getpass.getpass(
+            "Gitea API token (Settings -> Applications -> Generate Token): "
+        ).strip()
     except (EOFError, KeyboardInterrupt):
         raise GitaError("Token input was interrupted.") from None
     if not token:

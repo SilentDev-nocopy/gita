@@ -361,11 +361,13 @@ def open_in_vscode() -> None:
 # ---------------------------------------------------------------------------
 
 
-def prompt_required(label: str, hint: str) -> str:
-    """Ask for a value that cannot be left empty, with a short hint."""
-    info(f"  Hint: {hint}")
+def prompt_required(label: str, hints: list[str]) -> str:
+    """Ask for a value, showing where to find it on separate lines."""
+    info(f"\n{label}")
+    for line in hints:
+        info(f"  {line}")
     try:
-        value = input(f"{label}: ").strip()
+        value = input("  > ").strip()
     except EOFError:
         raise GitaError("Input was interrupted.") from None
     if not value:
@@ -376,25 +378,36 @@ def prompt_required(label: str, hint: str) -> str:
 def cmd_setup(_: argparse.Namespace, config_path: Path | None = None) -> None:
     path = config_path or get_config_path()
     info("Enter your self-hosted Gitea details:")
+
     url = normalize_url(
         prompt_required(
             "Gitea web/API URL",
-            "the address you open in your browser, e.g. http://gitea.example.com:3000",
+            [
+                "Where: the address you open in your browser.",
+                "Example: http://gitea.example.com:3000",
+            ],
         )
     )
     owner = prompt_required(
         "Gitea user/owner",
-        "your Gitea username (Settings -> Profile, or the part after / in your profile URL)",
+        [
+            "Where: Settings -> Profile in your Gitea.",
+            "Example: SilentDev",
+        ],
     )
     ssh_host = prompt_required(
         "SSH host alias",
-        "only the name after 'Host ' in ~/.ssh/config (e.g. gitea), not the whole file; "
-        "list them with: grep '^Host ' ~/.ssh/config",
+        [
+            "Where: the word after 'Host ' in ~/.ssh/config (only that word).",
+            "Example: gitea",
+            "Check:  grep '^Host ' ~/.ssh/config",
+        ],
     )
+
+    info("\nGitea API token")
+    info("  Where: Settings -> Applications -> Generate Token in your Gitea.")
     try:
-        token = getpass.getpass(
-            "Gitea API token (Settings -> Applications -> Generate Token): "
-        ).strip()
+        token = getpass.getpass("  > ").strip()
     except (EOFError, KeyboardInterrupt):
         raise GitaError("Token input was interrupted.") from None
     if not token:

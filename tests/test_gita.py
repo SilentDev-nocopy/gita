@@ -127,7 +127,8 @@ class SetupTests(GitaTestCase):
         self.assertNotIn("super-secret", out + err)
         self.assertIn("Hint: the address you open in your browser", out)
         self.assertIn("Hint: your Gitea username", out)
-        self.assertIn("Hint: the Host entry in ~/.ssh/config", out)
+        self.assertIn("Hint: only the name after 'Host ' in ~/.ssh/config", out)
+        self.assertIn("grep '^Host ' ~/.ssh/config", out)
         self.assertIn("Generate Token", getpass_mock.call_args.args[0])
 
     def test_setup_uses_custom_values_and_rejects_bad_url(self) -> None:

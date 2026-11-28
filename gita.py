@@ -388,7 +388,8 @@ def cmd_setup(_: argparse.Namespace, config_path: Path | None = None) -> None:
     )
     ssh_host = prompt_required(
         "SSH host alias",
-        "the Host entry in ~/.ssh/config, e.g. gitea (check with: cat ~/.ssh/config)",
+        "only the name after 'Host ' in ~/.ssh/config (e.g. gitea), not the whole file; "
+        "list them with: grep '^Host ' ~/.ssh/config",
     )
     try:
         token = getpass.getpass(

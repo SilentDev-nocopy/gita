@@ -29,7 +29,9 @@ gita setup
 Setup asks for your own Gitea web/API URL, owner name, SSH host alias and API
 token — there are no hardcoded server addresses, so any self-hosted Gitea
 instance works. Each prompt includes a short hint about where to find the
-value. Create the API token in your Gitea under
+value. For the SSH host alias, enter only the name after `Host ` in
+`~/.ssh/config` (e.g. `gitea`), not the whole file; `grep '^Host ' ~/.ssh/config`
+lists the available aliases. Create the API token in your Gitea under
 **Settings → Applications → Generate Token**. The token is entered with
 `getpass` (no terminal echo) and is stored only in
 `~/.config/gita/config.json` with `0600` permissions. Run `gita setup` once

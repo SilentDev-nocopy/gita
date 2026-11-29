@@ -80,6 +80,16 @@ def validate_repo_name(name: str) -> str:
     return name
 
 
+def validate_github_user(value: str) -> str:
+    """Validate a GitHub username (letters, digits and hyphens only)."""
+    value = value.strip()
+    if not value or not all(ch.isalnum() or ch == "-" for ch in value):
+        raise GitaError(
+            "The GitHub username may only contain letters, digits and hyphens."
+        )
+    return value
+
+
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
@@ -110,12 +120,16 @@ def load_config(path: Path | None = None) -> dict[str, str]:
             "The configuration is missing: " + ", ".join(missing) + ". Run: gita setup"
         )
     remember_secret(config["token"])
-    return {
+    result = {
         "url": normalize_url(config["url"]),
         "owner": config["owner"],
         "ssh_host": config["ssh_host"],
         "token": config["token"],
     }
+    github_user = config.get("github_user")
+    if isinstance(github_user, str) and github_user.strip():
+        result["github_user"] = validate_github_user(github_user)
+    return result
 
 
 def save_config(path: Path, config: dict[str, str]) -> None:
@@ -287,17 +301,36 @@ def require_origin() -> str:
 PUSH_TARGETS = ("gitea", "github", "both")
 
 
-def push_urls() -> tuple[str, str | None]:
-    """Resolve the two push destinations configured on the 'origin' remote.
+def repo_name_from_url(url: str) -> str:
+    """Extract the repository name from a Git clone/push URL."""
+    cleaned = url.strip()
+    if "://" in cleaned:
+        path = urllib.parse.urlparse(cleaned).path
+    elif ":" in cleaned:
+        path = cleaned.split(":", 1)[1]
+    else:
+        path = cleaned
+    name = path.rstrip("/").rsplit("/", 1)[-1]
+    if name.endswith(".git"):
+        name = name[:-4]
+    try:
+        return validate_repo_name(name)
+    except GitaError:
+        raise GitaError(
+            f"Could not determine the repository name from the origin URL: {url}"
+        ) from None
 
-    The fetch URL is the primary (Gitea) destination; any additional push URL
-    is treated as the secondary archive (GitHub).
-    """
-    primary = require_origin()
+
+def github_push_url(user: str, repo: str) -> str:
+    """Build the SSH push URL for the optional GitHub archive."""
+    return f"git@github.com:{user}/{repo}.git"
+
+
+def configured_push_url(primary: str) -> str | None:
+    """Prefer a push URL already configured on the 'origin' remote."""
     result = git(["config", "--get-all", "remote.origin.pushurl"], check=False)
     configured = [line.strip() for line in result.stdout.splitlines() if line.strip()]
-    archive = next((url for url in configured if url != primary), None)
-    return primary, archive
+    return next((url for url in configured if url != primary), None)
 
 
 def choose_push_target(args: argparse.Namespace) -> str:
@@ -375,8 +408,56 @@ def prompt_required(label: str, hints: list[str]) -> str:
     return value
 
 
-def cmd_setup(_: argparse.Namespace, config_path: Path | None = None) -> None:
+def prompt_optional(label: str, hints: list[str]) -> str:
+    """Ask for an optional value; Enter means 'skip'."""
+    info(f"\n{label}")
+    for line in hints:
+        info(f"  {line}")
+    try:
+        return input("  > ").strip()
+    except EOFError:
+        raise GitaError("Input was interrupted.") from None
+
+
+def ask_github_user(current: str | None = None) -> str | None:
+    """Prompt for the optional GitHub username, keeping the old one on Enter."""
+    check = (
+        "Check: press Enter to keep the current value."
+        if current
+        else "Check: press Enter to skip."
+    )
+    if current:
+        info(f"Current GitHub user: {current}")
+    value = prompt_optional(
+        "GitHub username (optional)",
+        [
+            "Where: your profile at github.com/<username>.",
+            "Example: SilentDev",
+            check,
+        ],
+    )
+    if not value:
+        return current
+    return validate_github_user(value)
+
+
+def cmd_setup(args: argparse.Namespace, config_path: Path | None = None) -> None:
     path = config_path or get_config_path()
+
+    if getattr(args, "github", False):
+        config = load_config(path)
+        github_user = ask_github_user(config.get("github_user"))
+        if github_user:
+            config["github_user"] = github_user
+        else:
+            config.pop("github_user", None)
+        save_config(path, config)
+        if github_user:
+            info(f"GitHub account saved: {github_user} ({path}).")
+        else:
+            info(f"No GitHub account configured ({path}).")
+        return
+
     info("Enter your self-hosted Gitea details:")
 
     url = normalize_url(
@@ -417,13 +498,30 @@ def cmd_setup(_: argparse.Namespace, config_path: Path | None = None) -> None:
     user = client.get_user()
     info(f"Connection verified: {user['login']} @ {url}")
 
+    github_user = ask_github_user()
     config = {"url": url, "owner": owner, "ssh_host": ssh_host, "token": token}
+    if github_user:
+        config["github_user"] = github_user
     save_config(path, config)
     info(f"Settings saved to {path} (owner-only permissions).")
+    if github_user:
+        info(
+            f"GitHub account: {github_user} "
+            f"(push URL: git@github.com:{github_user}/<repo>.git)."
+        )
+    else:
+        info("GitHub account skipped. Add it later with: gita setup --github")
 
 
 def cmd_init(args: argparse.Namespace, config_path: Path | None = None) -> None:
     config = load_config(config_path)
+    inside = git(["rev-parse", "--is-inside-work-tree"], check=False)
+    if inside.returncode == 0 and inside.stdout.strip() == "true":
+        raise GitaError(
+            "gita init can only be used in a directory that is not yet a Git "
+            "repository. Use an empty directory, or run gita push in an existing one."
+        )
+
     repo = validate_repo_name(args.repository or Path.cwd().name)
     client = GiteaClient(config["url"], config["token"])
 
@@ -443,18 +541,8 @@ def cmd_init(args: argparse.Namespace, config_path: Path | None = None) -> None:
             raise
         info(f"Repository created: {config['owner']}/{repo} (public).")
 
-    inside = git(["rev-parse", "--is-inside-work-tree"], check=False)
-    if inside.returncode == 0 and inside.stdout.strip() == "true":
-        root = Path(git(["rev-parse", "--show-toplevel"]).stdout.strip()).resolve()
-        if root != Path.cwd().resolve():
-            raise GitaError(
-                "The current directory is inside another Git repository. "
-                "Run this command from the repository root."
-            )
-        info("The local directory is already a Git repository; skipping initialization.")
-    else:
-        git(["init", "-b", "main"])
-        info("Git repository initialized (main branch).")
+    git(["init", "-b", "main"])
+    info("Git repository initialized (main branch).")
 
     ensure_origin(config, repo)
     if args.code:
@@ -463,16 +551,26 @@ def cmd_init(args: argparse.Namespace, config_path: Path | None = None) -> None:
 
 def cmd_push(args: argparse.Namespace, config_path: Path | None = None) -> None:
     require_repo()
-    primary, archive = push_urls()
+    config = load_config(config_path)
+    primary = require_origin()
     target = choose_push_target(args)
+
+    github_user = config.get("github_user")
+    archive: str | None = None
+    if target in ("github", "both"):
+        archive = configured_push_url(primary)
+        if archive is None and github_user:
+            archive = github_push_url(github_user, repo_name_from_url(primary))
 
     if target == "github" and archive is None:
         raise GitaError(
-            "No GitHub push URL is configured for this repository. "
-            "Add one with: git remote set-url --add --push origin <github-url>"
+            "No GitHub account is configured. Add one with: gita setup --github"
         )
     if target == "both" and archive is None:
-        warn("No GitHub push URL configured; only Gitea will be updated.")
+        warn(
+            "No GitHub account configured; only Gitea will be updated. "
+            "Add one with: gita setup --github"
+        )
 
     git(["add", "-A"])
     staged = git(["diff", "--cached", "--quiet"], check=False).returncode != 0
@@ -613,8 +711,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    subparsers.add_parser(
-        "setup", help="Configure Gita (Gitea URL, owner, SSH alias, token)"
+    setup_parser = subparsers.add_parser(
+        "setup",
+        help="Configure Gita (Gitea URL, owner, SSH alias, token, optional GitHub user)",
+    )
+    setup_parser.add_argument(
+        "--github",
+        action="store_true",
+        help="Add or update the optional GitHub username",
     )
     init_parser = subparsers.add_parser(
         "init", help="Create a new project locally and on Gitea"

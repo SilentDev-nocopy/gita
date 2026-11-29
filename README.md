@@ -37,12 +37,20 @@ with `grep '^Host ' ~/.ssh/config`. Create the API token in your Gitea under
 `~/.config/gita/config.json` with `0600` permissions. Run `gita setup` once
 before using `gita init`.
 
+Setup then asks for an optional GitHub username — the name in your
+`github.com/<username>` profile. Press Enter to skip it; you can add or change
+it later with `gita setup --github`, which only updates the GitHub setting and
+does not ask for the Gitea details again. The GitHub push URL is derived from
+this username as `git@github.com:<username>/<repo>.git`. If no GitHub account is
+configured, `gita push` tells you to run `gita setup --github` when GitHub is
+selected.
+
 ## Commands
 
 | Command | Description |
 | --- | --- |
-| `gita setup` | Configure and verify the Gitea connection (URL, owner, SSH alias, token) |
-| `gita init [NAME]` | Create the repository on Gitea via the API, initialize Git locally on `main`, and set `origin` to `gitea:OWNER/NAME.git`; `--code` opens the project in VS Code |
+| `gita setup` | Configure and verify the Gitea connection (URL, owner, SSH alias, token) and optionally a GitHub username; `gita setup --github` adds or updates only that username |
+| `gita init [NAME]` | Create the repository on Gitea via the API, initialize Git locally on `main`, and set `origin` to `gitea:OWNER/NAME.git`; refuses to run inside an existing Git repository; `--code` opens the project in VS Code |
 | `gita push [--to gitea\|github\|both]` | `git add -A`, ask for a commit message, commit, then ask where to push: `1` Gitea only, `2` GitHub only (archive), `3` both (default) |
 | `gita commit "MESSAGE"` | `git add -A` and commit without pushing |
 | `gita pull` | Pull changes from `origin` |
@@ -51,18 +59,24 @@ before using `gita init`.
 | `gita list` | List repositories owned by the configured owner with public/private visibility |
 | `gita help` | Show the same help text as `gita --help` |
 
-Repositories are set up with Gitea as the `origin` fetch URL and two push
-URLs: Gitea (primary) and GitHub (archive). `gita push` asks which of them to
-update on every run, so a single push can go to either one or both. Use
+Repositories are set up with Gitea as the `origin` SSH URL. `gita push` asks
+where to push on every run: Gitea only, GitHub only (archive) or both. Use
 `--to gitea`, `--to github` or `--to both` to skip the question (useful in
-scripts). If no GitHub push URL is configured, choosing GitHub fails with a
-clear message, and "both" falls back to Gitea with a warning. A failed push to
-one destination is reported but does not prevent the other destination.
+scripts). The GitHub archive URL is derived from the optional GitHub username
+configured in `setup` as `git@github.com:<username>/<repo>.git`; no Git
+`pushurl` is written automatically. If `origin` already has a GitHub push URL,
+that URL takes precedence over the configured username. If no GitHub account is
+configured,
+choosing GitHub fails with a hint to run `gita setup --github`, and "both"
+falls back to Gitea with the same warning. A failed push to one destination is
+reported but does not prevent the other destination.
 
 Push-to-create is disabled on the server, so `init` creates the repository
 with the Gitea API first and only then configures the SSH remote. An existing
 remote repository is never deleted or overwritten; if `origin` already
-exists, only its URL may be updated.
+exists, only its URL may be updated. `init` refuses to run in a directory that
+is already a Git repository (or inside one) — use an empty directory, or
+`gita push` in an existing project.
 
 The config path can be overridden with the `GITA_CONFIG` environment variable
 (useful for tests).

@@ -107,8 +107,8 @@ class GitaTestCase(unittest.TestCase):
             "token": "secret-token-123",
         }
 
-    def write_config(self) -> None:
-        gita.save_config(self.config_path, self.config)
+    def write_config(self, **overrides: str) -> None:
+        gita.save_config(self.config_path, {**self.config, **overrides})
 
     def run_cli(self, argv: list[str]):
         out, err = io.StringIO(), io.StringIO()
@@ -122,7 +122,7 @@ class SetupTests(GitaTestCase):
         with (
             patch(
                 "builtins.input",
-                side_effect=["http://gitea.test", "Alice", "home-gitea"],
+                side_effect=["http://gitea.test", "Alice", "home-gitea", ""],
             ),
             patch("getpass.getpass", return_value="super-secret") as getpass_mock,
             patch.object(gita.GiteaClient, "get_user", return_value={"login": "Alice"}),
@@ -143,6 +143,62 @@ class SetupTests(GitaTestCase):
         self.assertIn("Check:  grep '^Host ' ~/.ssh/config", out)
         self.assertIn("Settings -> Applications -> Generate Token", out)
         self.assertEqual(getpass_mock.call_args.args[0], "  > ")
+        self.assertNotIn("github_user", config)
+        self.assertIn("GitHub account skipped", out)
+        self.assertIn("gita setup --github", out)
+
+    def test_setup_can_store_github_username(self) -> None:
+        with (
+            patch(
+                "builtins.input",
+                side_effect=["http://gitea.test", "Alice", "home-gitea", "Octocat"],
+            ),
+            patch("getpass.getpass", return_value="super-secret"),
+            patch.object(gita.GiteaClient, "get_user", return_value={"login": "Alice"}),
+        ):
+            code, out, err = self.run_cli(["setup"])
+
+        self.assertEqual(code, 0, err)
+        config = json.loads(self.config_path.read_text(encoding="utf-8"))
+        self.assertEqual(config["github_user"], "Octocat")
+        self.assertIn("git@github.com:Octocat/<repo>.git", out)
+
+    def test_setup_github_adds_user_without_touching_gitea_settings(self) -> None:
+        self.write_config(url="http://gitea.test")
+        original = json.loads(self.config_path.read_text(encoding="utf-8"))
+        with (
+            patch("builtins.input", side_effect=["Octocat"]),
+            patch("getpass.getpass", side_effect=AssertionError("unexpected token prompt")),
+            patch.object(
+                gita.GiteaClient, "get_user", side_effect=AssertionError("no network")
+            ),
+        ):
+            code, out, err = self.run_cli(["setup", "--github"])
+
+        self.assertEqual(code, 0, err)
+        config = json.loads(self.config_path.read_text(encoding="utf-8"))
+        self.assertEqual(config["github_user"], "Octocat")
+        for key in ("url", "owner", "ssh_host", "token"):
+            self.assertEqual(config[key], original[key])
+        self.assertIn("GitHub account saved", out)
+
+    def test_setup_github_keeps_existing_user_on_empty_input(self) -> None:
+        self.write_config(github_user="OldUser")
+        with patch("builtins.input", side_effect=[""]):
+            code, out, err = self.run_cli(["setup", "--github"])
+
+        self.assertEqual(code, 0, err)
+        config = json.loads(self.config_path.read_text(encoding="utf-8"))
+        self.assertEqual(config["github_user"], "OldUser")
+        self.assertIn("Current GitHub user: OldUser", out)
+
+    def test_setup_github_rejects_invalid_username(self) -> None:
+        self.write_config()
+        with patch("builtins.input", side_effect=["bad user"]):
+            code, _, err = self.run_cli(["setup", "--github"])
+
+        self.assertEqual(code, 1)
+        self.assertIn("GitHub username", err)
 
     def test_setup_uses_custom_values_and_rejects_bad_url(self) -> None:
         with (
@@ -202,7 +258,7 @@ class InitTests(GitaTestCase):
 
     def test_init_does_not_recreate_existing_remote_repo(self) -> None:
         self.write_config()
-        fake, calls = make_git()
+        fake, calls = make_git(repo=False)
         with (
             patch.object(gita, "git", side_effect=fake),
             patch.object(gita.GiteaClient, "repo_exists", return_value=True),
@@ -217,7 +273,7 @@ class InitTests(GitaTestCase):
 
     def test_init_updates_existing_origin(self) -> None:
         self.write_config()
-        fake, calls = make_git(remote_url="git@gitea:Other/Veroxin.git")
+        fake, calls = make_git(repo=False, remote_url="git@gitea:Other/Veroxin.git")
         with (
             patch.object(gita, "git", side_effect=fake),
             patch.object(gita.GiteaClient, "repo_exists", return_value=True),
@@ -229,28 +285,31 @@ class InitTests(GitaTestCase):
             ["remote", "set-url", "origin", "gitea:SilentDev/Veroxin.git"], calls
         )
 
-    def test_init_refuses_to_run_inside_another_repo(self) -> None:
+    def test_init_refuses_to_run_inside_existing_repo_before_api_calls(self) -> None:
         self.write_config()
-        fake, _ = make_git(root=self.base / "other")
+        fake, calls = make_git(root=self.base / "other")
         with (
             patch.object(gita, "git", side_effect=fake),
-            patch.object(gita.GiteaClient, "repo_exists", return_value=True),
+            patch.object(gita.GiteaClient, "repo_exists", return_value=True) as exists,
+            patch.object(gita.GiteaClient, "create_repo") as create,
         ):
             code, _, err = self.run_cli(["init", "Veroxin"])
+
         self.assertEqual(code, 1)
-        self.assertIn("another Git repository", err)
+        self.assertIn("not yet a Git repository", err)
+        exists.assert_not_called()
+        create.assert_not_called()
+        self.assertNotIn(["init", "-b", "main"], calls)
+        self.assertFalse(any(c and c[0] == "remote" for c in calls))
 
 
 class PushTests(GitaTestCase):
     PRIMARY = "gitea:SilentDev/Repo.git"
-    ARCHIVE = "https://github.com/SilentDev/Repo.git"
+    ARCHIVE = "git@github.com:SilentDev/Repo.git"
 
     def fake_both(self, **kwargs):
-        return make_git(
-            remote_url=self.PRIMARY,
-            pushurls=[self.PRIMARY, self.ARCHIVE],
-            **kwargs,
-        )
+        self.write_config(github_user="SilentDev")
+        return make_git(remote_url=self.PRIMARY, **kwargs)
 
     def test_push_asks_target_commits_and_pushes_to_both(self) -> None:
         self.write_config()
@@ -297,28 +356,49 @@ class PushTests(GitaTestCase):
         self.assertIn(["push", self.PRIMARY, "main"], calls)
         self.assertIn(["push", self.ARCHIVE, "main"], calls)
 
-    def test_push_github_without_archive_url_fails_clearly(self) -> None:
+    def test_configured_pushurl_takes_precedence_over_github_user(self) -> None:
+        custom = "https://github.com/SilentDev-nocopy/gita.git"
+        self.write_config(github_user="WrongUser")
+        fake, calls = make_git(
+            remote_url=self.PRIMARY,
+            pushurls=[self.PRIMARY, custom],
+            staged=False,
+            upstream=True,
+        )
+        with patch.object(gita, "git", side_effect=fake):
+            code, _, err = self.run_cli(["push", "--to", "github"])
+
+        self.assertEqual(code, 0, err)
+        self.assertIn(["push", custom, "main"], calls)
+        self.assertNotIn(["push", "git@github.com:WrongUser/Repo.git", "main"], calls)
+
+    def test_push_github_without_account_fails_with_setup_hint(self) -> None:
         self.write_config()
-        fake, _ = make_git(
-            remote_url=self.PRIMARY, pushurls=[self.PRIMARY], staged=False, upstream=True
+        fake, calls = make_git(
+            remote_url=self.PRIMARY, staged=True, upstream=False
         )
         with patch.object(gita, "git", side_effect=fake), patch(
             "builtins.input", side_effect=["2"]
         ):
             code, _, err = self.run_cli(["push"])
-        self.assertEqual(code, 1)
-        self.assertIn("No GitHub push URL", err)
 
-    def test_push_both_without_archive_url_warns_and_uses_gitea(self) -> None:
+        self.assertEqual(code, 1)
+        self.assertIn("No GitHub account is configured", err)
+        self.assertIn("gita setup --github", err)
+        self.assertFalse(any(c and c[0] == "commit" for c in calls))
+        self.assertFalse(any(c and c[0] == "push" for c in calls))
+
+    def test_push_both_without_account_warns_and_uses_gitea(self) -> None:
         self.write_config()
-        fake, calls = make_git(
-            remote_url=self.PRIMARY, pushurls=[self.PRIMARY], staged=False, upstream=True
-        )
+        fake, calls = make_git(remote_url=self.PRIMARY, staged=False, upstream=True)
         with patch.object(gita, "git", side_effect=fake):
             code, _, err = self.run_cli(["push", "--to", "both"])
+
         self.assertEqual(code, 0, err)
-        self.assertIn("No GitHub push URL", err)
+        self.assertIn("No GitHub account configured", err)
+        self.assertIn("gita setup --github", err)
         self.assertIn(["push", self.PRIMARY, "main"], calls)
+        self.assertNotIn(["push", self.ARCHIVE, "main"], calls)
 
     def test_push_rejects_invalid_choice(self) -> None:
         self.write_config()
@@ -545,6 +625,25 @@ class GiteaApiTests(GitaTestCase):
         with self.assertRaises(gita.GitaError) as caught:
             client.get_user()
         self.assertIn("unreachable", str(caught.exception))
+
+
+class UrlHelperTests(unittest.TestCase):
+    def test_repo_name_from_scp_and_https_urls(self) -> None:
+        self.assertEqual(gita.repo_name_from_url("gitea:Owner/Repo.git"), "Repo")
+        self.assertEqual(gita.repo_name_from_url("git@gitea:Owner/Repo"), "Repo")
+        self.assertEqual(
+            gita.repo_name_from_url("https://gitea.test/Owner/Repo.git"), "Repo"
+        )
+
+    def test_repo_name_from_bad_url_fails_clearly(self) -> None:
+        with self.assertRaises(gita.GitaError) as caught:
+            gita.repo_name_from_url("gitea:")
+        self.assertIn("Could not determine the repository name", str(caught.exception))
+
+    def test_github_push_url(self) -> None:
+        self.assertEqual(
+            gita.github_push_url("Octocat", "Repo"), "git@github.com:Octocat/Repo.git"
+        )
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 import urllib.error
@@ -459,6 +460,7 @@ class BasicCommandTests(GitaTestCase):
         self.assertIn("language_syntax.txt", out)
         self.assertIn("vscode_syntax_coloring.txt", out)
         self.assertIn("Last commit: Make setup hints easier to read (2026-11-28)", out)
+        self.assertIn("\n\nLast commit:", out)
         self.assertNotIn("On branch", out)
         self.assertNotIn("up to date", out)
         self.assertNotIn("Changes not staged", out)
@@ -625,6 +627,71 @@ class GiteaApiTests(GitaTestCase):
         with self.assertRaises(gita.GitaError) as caught:
             client.get_user()
         self.assertIn("unreachable", str(caught.exception))
+
+
+class ColorTests(GitaTestCase):
+    def test_auto_mode_has_no_ansi_codes_when_redirected(self) -> None:
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch.dict(os.environ, {"GITA_COLOR": "auto", "NO_COLOR": ""}),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            gita.success("done")
+            gita.hint("tip")
+            gita.warn("careful")
+            gita.error("bad")
+
+        self.assertEqual(out.getvalue(), "done\ntip\n")
+        self.assertEqual(err.getvalue(), "Warning: careful\nError: bad\n")
+
+    def test_always_mode_colorizes_by_role(self) -> None:
+        out, err = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, {"GITA_COLOR": "always"}):
+            with redirect_stdout(out):
+                gita.success("done")
+                gita.hint("tip")
+            with redirect_stderr(err):
+                gita.warn("careful")
+                gita.error("bad")
+
+        self.assertIn("\033[32mdone\033[0m", out.getvalue())
+        self.assertIn("\033[2mtip\033[0m", out.getvalue())
+        self.assertIn("\033[33mWarning: careful\033[0m", err.getvalue())
+        self.assertIn("\033[31mError: bad\033[0m", err.getvalue())
+
+    def test_no_color_wins_over_tty(self) -> None:
+        out = io.StringIO()
+        with (
+            patch.dict(os.environ, {"GITA_COLOR": "auto", "NO_COLOR": "1"}),
+            patch.object(sys.stdout, "isatty", return_value=True),
+            redirect_stdout(out),
+        ):
+            gita.success("done")
+        self.assertEqual(out.getvalue(), "done\n")
+
+    def test_secrets_are_masked_before_coloring(self) -> None:
+        out = io.StringIO()
+        gita.remember_secret("topsecret")
+        with (
+            patch.dict(os.environ, {"GITA_COLOR": "always"}),
+            redirect_stdout(out),
+        ):
+            gita.success("token topsecret")
+        self.assertNotIn("topsecret", out.getvalue())
+        self.assertIn("\033[32mtoken ***\033[0m", out.getvalue())
+
+    def test_cli_error_is_red_with_forced_color(self) -> None:
+        self.write_config()
+        fake, _ = make_git(repo=False)
+        with (
+            patch.dict(os.environ, {"GITA_COLOR": "always"}),
+            patch.object(gita, "git", side_effect=fake),
+        ):
+            code, _, err = self.run_cli(["stat"])
+
+        self.assertEqual(code, 1)
+        self.assertIn("\033[31mError: The current directory is not a Git repository", err)
 
 
 class UrlHelperTests(unittest.TestCase):

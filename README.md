@@ -65,9 +65,9 @@ where to push on every run: Gitea only, GitHub only (archive) or both. Use
 scripts). The GitHub archive URL is derived from the optional GitHub username
 configured in `setup` as `git@github.com:<username>/<repo>.git`; no Git
 `pushurl` is written automatically. If `origin` already has a GitHub push URL,
-that URL takes precedence over the configured username. If no GitHub account is
-configured,
-choosing GitHub fails with a hint to run `gita setup --github`, and "both"
+that URL takes precedence over the configured username. If no GitHub account
+is configured, choosing GitHub fails with a hint to run `gita setup --github`,
+and "both"
 falls back to Gitea with the same warning. A failed push to one destination is
 reported but does not prevent the other destination.
 
@@ -80,6 +80,13 @@ is already a Git repository (or inside one) — use an empty directory, or
 
 The config path can be overridden with the `GITA_CONFIG` environment variable
 (useful for tests).
+
+## Colors
+
+Output is colored only when it goes to a terminal. Set `GITA_COLOR=always` to
+force colors (also when piping output) or `GITA_COLOR=never` to disable them.
+`NO_COLOR` also disables colors unless `GITA_COLOR` is set explicitly. Success
+messages are green, warnings yellow, errors red and hints dim.
 
 ## Tests
 

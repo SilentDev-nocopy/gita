@@ -41,12 +41,54 @@ def sanitize(text: str) -> str:
     return text
 
 
+COLOR_CODES = {
+    "green": "\033[32m",
+    "yellow": "\033[33m",
+    "red": "\033[31m",
+    "dim": "\033[2m",
+}
+RESET_CODE = "\033[0m"
+
+
+def use_color(stream: Any) -> bool:
+    """Decide whether to colorize output for the given stream."""
+    setting = os.environ.get("GITA_COLOR", "auto").strip().lower()
+    if setting in ("always", "1", "true", "yes"):
+        return True
+    if setting in ("never", "0", "false", "no"):
+        return False
+    if os.environ.get("NO_COLOR"):
+        return False
+    isatty = getattr(stream, "isatty", None)
+    return bool(isatty() if isatty else False)
+
+
+def paint(message: str, color: str, stream: Any) -> str:
+    if not use_color(stream):
+        return message
+    return f"{COLOR_CODES[color]}{message}{RESET_CODE}"
+
+
 def info(message: str) -> None:
     print(sanitize(message))
 
 
+def success(message: str) -> None:
+    print(paint(sanitize(message), "green", sys.stdout))
+
+
+def hint(message: str) -> None:
+    print(paint(sanitize(message), "dim", sys.stdout))
+
+
 def warn(message: str) -> None:
-    print(f"Warning: {sanitize(message)}", file=sys.stderr)
+    text = paint(f"Warning: {sanitize(message)}", "yellow", sys.stderr)
+    print(text, file=sys.stderr)
+
+
+def error(message: str) -> None:
+    text = paint(f"Error: {sanitize(message)}", "red", sys.stderr)
+    print(text, file=sys.stderr)
 
 
 def get_config_path() -> Path:
@@ -363,12 +405,12 @@ def ensure_origin(config: dict[str, str], repo: str) -> None:
     current = git(["remote", "get-url", "origin"], check=False)
     if current.returncode != 0:
         git(["remote", "add", "origin", url])
-        info(f"Origin remote added: {url}")
+        success(f"Origin remote added: {url}")
     elif current.stdout.strip() != url:
         git(["remote", "set-url", "origin", url])
-        info(f"Origin remote updated: {url}")
+        success(f"Origin remote updated: {url}")
     else:
-        info(f"Origin remote already points to: {url}")
+        success(f"Origin remote already points to: {url}")
 
 
 def open_in_vscode() -> None:
@@ -398,7 +440,7 @@ def prompt_required(label: str, hints: list[str]) -> str:
     """Ask for a value, showing where to find it on separate lines."""
     info(f"\n{label}")
     for line in hints:
-        info(f"  {line}")
+        hint(f"  {line}")
     try:
         value = input("  > ").strip()
     except EOFError:
@@ -412,7 +454,7 @@ def prompt_optional(label: str, hints: list[str]) -> str:
     """Ask for an optional value; Enter means 'skip'."""
     info(f"\n{label}")
     for line in hints:
-        info(f"  {line}")
+        hint(f"  {line}")
     try:
         return input("  > ").strip()
     except EOFError:
@@ -427,7 +469,7 @@ def ask_github_user(current: str | None = None) -> str | None:
         else "Check: press Enter to skip."
     )
     if current:
-        info(f"Current GitHub user: {current}")
+        hint(f"Current GitHub user: {current}")
     value = prompt_optional(
         "GitHub username (optional)",
         [
@@ -453,7 +495,7 @@ def cmd_setup(args: argparse.Namespace, config_path: Path | None = None) -> None
             config.pop("github_user", None)
         save_config(path, config)
         if github_user:
-            info(f"GitHub account saved: {github_user} ({path}).")
+            success(f"GitHub account saved: {github_user} ({path}).")
         else:
             info(f"No GitHub account configured ({path}).")
         return
@@ -486,7 +528,7 @@ def cmd_setup(args: argparse.Namespace, config_path: Path | None = None) -> None
     )
 
     info("\nGitea API token")
-    info("  Where: Settings -> Applications -> Generate Token in your Gitea.")
+    hint("  Where: Settings -> Applications -> Generate Token in your Gitea.")
     try:
         token = getpass.getpass("  > ").strip()
     except (EOFError, KeyboardInterrupt):
@@ -496,21 +538,21 @@ def cmd_setup(args: argparse.Namespace, config_path: Path | None = None) -> None
 
     client = GiteaClient(url, token)
     user = client.get_user()
-    info(f"Connection verified: {user['login']} @ {url}")
+    success(f"Connection verified: {user['login']} @ {url}")
 
     github_user = ask_github_user()
     config = {"url": url, "owner": owner, "ssh_host": ssh_host, "token": token}
     if github_user:
         config["github_user"] = github_user
     save_config(path, config)
-    info(f"Settings saved to {path} (owner-only permissions).")
+    success(f"Settings saved to {path} (owner-only permissions).")
     if github_user:
-        info(
+        success(
             f"GitHub account: {github_user} "
             f"(push URL: git@github.com:{github_user}/<repo>.git)."
         )
     else:
-        info("GitHub account skipped. Add it later with: gita setup --github")
+        hint("GitHub account skipped. Add it later with: gita setup --github")
 
 
 def cmd_init(args: argparse.Namespace, config_path: Path | None = None) -> None:
@@ -539,10 +581,10 @@ def cmd_init(args: argparse.Namespace, config_path: Path | None = None) -> None:
                     "You do not have permission to create repositories on Gitea."
                 ) from None
             raise
-        info(f"Repository created: {config['owner']}/{repo} (public).")
+        success(f"Repository created: {config['owner']}/{repo} (public).")
 
     git(["init", "-b", "main"])
-    info("Git repository initialized (main branch).")
+    success("Git repository initialized (main branch).")
 
     ensure_origin(config, repo)
     if args.code:
@@ -582,7 +624,7 @@ def cmd_push(args: argparse.Namespace, config_path: Path | None = None) -> None:
         if not message:
             raise GitaError("The commit message cannot be empty.")
         git(["commit", "-m", message])
-        info("Commit created.")
+        success("Commit created.")
     else:
         info("No changes to commit; pushing existing commits.")
 
@@ -601,7 +643,7 @@ def cmd_push(args: argparse.Namespace, config_path: Path | None = None) -> None:
     for label, url in destinations:
         result = git(["push", url, branch_name], check=False)
         if result.returncode == 0:
-            info(f"Pushed to {label}: {url}")
+            success(f"Pushed to {label}: {url}")
         else:
             details = (result.stderr or result.stdout or "").strip()
             warn(f"Push to {label} failed: {details}")
@@ -644,7 +686,7 @@ def cmd_commit(args: argparse.Namespace, config_path: Path | None = None) -> Non
     output = (result.stdout or "").strip()
     if output:
         info(output)
-    info("Commit created (push was not performed automatically).")
+    success("Commit created (push was not performed automatically).")
 
 
 def cmd_status(_: argparse.Namespace, config_path: Path | None = None) -> None:
@@ -667,7 +709,7 @@ def cmd_status(_: argparse.Namespace, config_path: Path | None = None) -> None:
     if commit.returncode == 0:
         lines = (commit.stdout or "").splitlines()
         if len(lines) >= 2 and lines[0].strip():
-            info(f"Last commit: {lines[0].strip()} ({lines[1].strip()})")
+            info(f"\nLast commit: {lines[0].strip()} ({lines[1].strip()})")
 
 
 def cmd_clone(args: argparse.Namespace, config_path: Path | None = None) -> None:
@@ -677,7 +719,7 @@ def cmd_clone(args: argparse.Namespace, config_path: Path | None = None) -> None
     if target.exists():
         raise GitaError(f"Directory {target} already exists; nothing will be overwritten.")
     git(["clone", ssh_remote(config, repo), str(target)])
-    info(f"Repository cloned: {target}")
+    success(f"Repository cloned: {target}")
 
 
 def cmd_list(_: argparse.Namespace, config_path: Path | None = None) -> None:
@@ -773,13 +815,13 @@ def main(argv: list[str] | None = None) -> int:
         COMMANDS[args.command](args)
         return 0
     except GitaError as exc:
-        print(f"Error: {sanitize(str(exc))}", file=sys.stderr)
+        error(str(exc))
         return 1
     except (KeyboardInterrupt, EOFError):
-        print("Error: Operation cancelled.", file=sys.stderr)
+        error("Operation cancelled.")
         return 130
     except Exception as exc:  # always show a friendly message instead of a traceback
-        print(f"Error: Unexpected error: {sanitize(str(exc))}", file=sys.stderr)
+        error(f"Unexpected error: {exc}")
         return 1
 
 

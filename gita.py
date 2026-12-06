@@ -132,6 +132,16 @@ def validate_github_user(value: str) -> str:
     return value
 
 
+def validate_github_token(value: str) -> str:
+    """Basic sanity check for a GitHub personal access token."""
+    value = value.strip()
+    if not value:
+        raise GitaError("The GitHub token cannot be empty.")
+    if any(ch.isspace() for ch in value):
+        raise GitaError("The GitHub token cannot contain whitespace.")
+    return value
+
+
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
@@ -171,6 +181,10 @@ def load_config(path: Path | None = None) -> dict[str, str]:
     github_user = config.get("github_user")
     if isinstance(github_user, str) and github_user.strip():
         result["github_user"] = validate_github_user(github_user)
+    github_token = config.get("github_token")
+    if isinstance(github_token, str) and github_token.strip():
+        result["github_token"] = validate_github_token(github_token)
+        remember_secret(result["github_token"])
     return result
 
 
@@ -295,6 +309,112 @@ class GiteaClient:
         ]
 
 
+class GitHubClient:
+    """Minimal GitHub REST API client for repo existence/create checks."""
+
+    def __init__(
+        self,
+        user: str,
+        token: str,
+        urlopen: Callable[..., Any] | None = None,
+    ) -> None:
+        self.user = validate_github_user(user)
+        self.token = validate_github_token(token)
+        remember_secret(token)
+        self.base_url = "https://api.github.com"
+        self._urlopen = urlopen or urllib.request.urlopen
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+        allow_404: bool = False,
+    ) -> Any:
+        url = self.base_url + path
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {self.token}",
+            "User-Agent": "gita",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+        request = urllib.request.Request(url, data=data, headers=headers, method=method)
+
+        try:
+            with self._urlopen(request, timeout=15) as response:
+                raw = response.read().decode("utf-8", errors="replace")
+            return json.loads(raw) if raw.strip() else None
+        except urllib.error.HTTPError as exc:
+            code = exc.code
+            body = ""
+            try:
+                body = exc.read().decode("utf-8", errors="replace")
+            except Exception:
+                body = ""
+            exc.close()
+            if code == 404 and allow_404:
+                return None
+            raise self._http_error(code, body) from None
+        except urllib.error.URLError as exc:
+            detail = getattr(exc, "reason", exc)
+            raise GitaError(
+                "GitHub is unreachable. Check the network/token. "
+                f"Details: {detail}"
+            ) from None
+        except (TimeoutError, OSError) as exc:
+            raise GitaError(f"GitHub is unreachable. Details: {exc}") from None
+        except json.JSONDecodeError:
+            raise GitaError("GitHub returned invalid JSON.") from None
+
+    @staticmethod
+    def _http_error(code: int, body: str = "") -> GitaError:
+        if code in (401, 403):
+            return GitaError(
+                "Invalid or expired GitHub token, or insufficient permissions "
+                f"(HTTP {code})."
+            )
+        if code == 422:
+            return GitaError(
+                f"GitHub rejected the repository request (HTTP 422). {body.strip()}"
+            ).__class__(  # keep simple message
+                f"GitHub rejected the repository request (HTTP 422)."
+            ) if False else GitaError(
+                f"GitHub rejected the repository request (HTTP 422)."
+            )
+        return GitaError(f"GitHub returned an error (HTTP {code}).")
+
+    def repo_exists(self, owner: str, repo: str) -> bool:
+        quoted = urllib.parse.quote(f"{owner}/{repo}", safe="/")
+        result = self._request("GET", f"/repos/{quoted}", allow_404=True)
+        return result is not None
+
+    def create_repo(self, owner: str, repo: str, private: bool = False) -> Any:
+        # Only user repos are supported (matches config.github_user).
+        if owner.lower() != self.user.lower():
+            raise GitaError(
+                f"GitHub repo creation is only supported for the configured user ({self.user})."
+            )
+        try:
+            return self._request(
+                "POST",
+                "/user/repos",
+                payload={
+                    "name": repo,
+                    "private": private,
+                    "auto_init": False,
+                    "description": "",
+                },
+            )
+        except GitaError as exc:
+            # Idempotent if it already exists (race / partial state)
+            if "422" in str(exc) and self.repo_exists(owner, repo):
+                return None
+            raise
+
+
 # ---------------------------------------------------------------------------
 # Git helpers
 # ---------------------------------------------------------------------------
@@ -396,12 +516,37 @@ def choose_push_target(args: argparse.Namespace) -> str:
     return choices[value]
 
 
+def choose_init_target(args: argparse.Namespace, config: dict[str, str]) -> str:
+    """Ask where to create the repo, unless --to was provided."""
+    selected = getattr(args, "to", None)
+    if selected:
+        return selected
+
+    has_github = bool(config.get("github_user") and config.get("github_token"))
+    default = "3" if has_github else "1"
+    default_label = "both" if has_github else "gitea"
+
+    info("Where should the repository be created?")
+    info("  1) Gitea only")
+    info("  2) GitHub only")
+    info("  3) Both (Gitea + GitHub)")
+    try:
+        value = input(f"Choice [{default}]: ").strip()
+    except EOFError:
+        raise GitaError("Target selection was interrupted.") from None
+
+    choices = {"": default_label, "1": "gitea", "2": "github", "3": "both"}
+    if value not in choices:
+        raise GitaError("Invalid choice. Enter 1, 2 or 3.")
+    return choices[value]
+
+
 def ssh_remote(config: dict[str, str], repo: str) -> str:
     return f"{config['ssh_host']}:{config['owner']}/{repo}.git"
 
 
-def ensure_origin(config: dict[str, str], repo: str) -> None:
-    url = ssh_remote(config, repo)
+def ensure_origin(config: dict[str, str], repo: str, *, url: str | None = None) -> None:
+    url = url or ssh_remote(config, repo)
     current = git(["remote", "get-url", "origin"], check=False)
     if current.returncode != 0:
         git(["remote", "add", "origin", url])
@@ -483,6 +628,27 @@ def ask_github_user(current: str | None = None) -> str | None:
     return validate_github_user(value)
 
 
+def ask_github_token(current: str | None = None) -> str | None:
+    """Prompt for an optional GitHub token, keeping the old one on Enter."""
+    if current:
+        hint("Current GitHub token: configured (hidden).")
+        hint("  Press Enter to keep it, or type a new token to replace it.")
+        hint("  Type 'clear' to remove the saved token.")
+    else:
+        hint("  Where: GitHub -> Settings -> Developer settings -> Personal access tokens.")
+        hint("  Needed for creating GitHub repos via gita init. Push can work over SSH without it.")
+        hint("  Press Enter to skip.")
+    try:
+        value = getpass.getpass("GitHub API token (optional): ").strip()
+    except (EOFError, KeyboardInterrupt):
+        raise GitaError("Token input was interrupted.") from None
+    if not value:
+        return current
+    if value.lower() == "clear":
+        return None
+    return validate_github_token(value)
+
+
 def cmd_setup(args: argparse.Namespace, config_path: Path | None = None) -> None:
     path = config_path or get_config_path()
 
@@ -491,11 +657,22 @@ def cmd_setup(args: argparse.Namespace, config_path: Path | None = None) -> None
         github_user = ask_github_user(config.get("github_user"))
         if github_user:
             config["github_user"] = github_user
+            github_token = ask_github_token(config.get("github_token"))
+            if github_token:
+                config["github_token"] = github_token
+            else:
+                config.pop("github_token", None)
         else:
             config.pop("github_user", None)
+            config.pop("github_token", None)
         save_config(path, config)
         if github_user:
-            success(f"GitHub account saved: {github_user} ({path}).")
+            msg = f"GitHub account saved: {github_user} ({path})."
+            if config.get("github_token"):
+                msg += " GitHub token saved."
+            else:
+                msg += " No GitHub token saved (repo creation via init will need one)."
+            success(msg)
         else:
             info(f"No GitHub account configured ({path}).")
         return
@@ -544,15 +721,64 @@ def cmd_setup(args: argparse.Namespace, config_path: Path | None = None) -> None
     config = {"url": url, "owner": owner, "ssh_host": ssh_host, "token": token}
     if github_user:
         config["github_user"] = github_user
+        github_token = ask_github_token()
+        if github_token:
+            config["github_token"] = github_token
     save_config(path, config)
     success(f"Settings saved to {path} (owner-only permissions).")
     if github_user:
-        success(
+        msg = (
             f"GitHub account: {github_user} "
             f"(push URL: git@github.com:{github_user}/<repo>.git)."
         )
+        if config.get("github_token"):
+            msg += " GitHub token saved (init can create GitHub repos)."
+        else:
+            msg += " No GitHub token saved (add later with: gita setup --github)."
+        success(msg)
     else:
         hint("GitHub account skipped. Add it later with: gita setup --github")
+
+
+def github_repo_url(user: str, repo: str) -> str:
+    return f"git@github.com:{user}/{repo}.git"
+
+
+def ensure_github_repo(
+    config: dict[str, str], repo: str, *, required: bool
+) -> str | None:
+    """Create/check a GitHub repo. Returns URL on success, None on handled skip/failure."""
+    user = config.get("github_user")
+    token = config.get("github_token")
+    if not user:
+        msg = "No GitHub account is configured. Add one with: gita setup --github"
+        if required:
+            raise GitaError(msg)
+        warn(msg)
+        return None
+    if not token:
+        msg = (
+            f"GitHub user '{user}' is configured but no GitHub API token is saved. "
+            "Add one with: gita setup --github (needed to create repos)."
+        )
+        if required:
+            raise GitaError(msg)
+        warn(msg)
+        return None
+
+    try:
+        client = GitHubClient(user, token)
+        if client.repo_exists(user, repo):
+            info(f"Repository {repo} already exists on GitHub ({user}/{repo}); nothing was created or overwritten.")
+        else:
+            client.create_repo(user, repo, private=False)
+            success(f"Repository created on GitHub: {user}/{repo} (public).")
+        return github_repo_url(user, repo)
+    except GitaError as exc:
+        if required:
+            raise
+        warn(f"GitHub repo setup failed: {exc}")
+        return None
 
 
 def cmd_init(args: argparse.Namespace, config_path: Path | None = None) -> None:
@@ -565,28 +791,48 @@ def cmd_init(args: argparse.Namespace, config_path: Path | None = None) -> None:
         )
 
     repo = validate_repo_name(args.repository or Path.cwd().name)
-    client = GiteaClient(config["url"], config["token"])
+    target = choose_init_target(args, config)
 
-    if client.repo_exists(config["owner"], repo):
-        info(
-            f"Repository {repo} already exists on Gitea ({config['owner']}/{repo}); "
-            "nothing was created or overwritten."
-        )
-    else:
-        try:
-            client.create_repo(config["owner"], repo, private=False)
-        except GitaError as exc:
-            if "permission" in str(exc).lower():
-                raise GitaError(
-                    "You do not have permission to create repositories on Gitea."
-                ) from None
-            raise
-        success(f"Repository created: {config['owner']}/{repo} (public).")
+    gitea_ok = False
+    github_url: str | None = None
+
+    if target in ("gitea", "both"):
+        client = GiteaClient(config["url"], config["token"])
+        if client.repo_exists(config["owner"], repo):
+            info(
+                f"Repository {repo} already exists on Gitea ({config['owner']}/{repo}); "
+                "nothing was created or overwritten."
+            )
+        else:
+            try:
+                client.create_repo(config["owner"], repo, private=False)
+            except GitaError as exc:
+                if "permission" in str(exc).lower():
+                    raise GitaError(
+                        "You do not have permission to create repositories on Gitea."
+                    ) from None
+                raise
+            success(f"Repository created on Gitea: {config['owner']}/{repo} (public).")
+        gitea_ok = True
+
+    if target in ("github", "both"):
+        github_url = ensure_github_repo(config, repo, required=(target == "github"))
+
+    if not gitea_ok and github_url is None:
+        raise GitaError("Repository was not created on any remote.")
 
     git(["init", "-b", "main"])
     success("Git repository initialized (main branch).")
 
-    ensure_origin(config, repo)
+    # Primary origin: Gitea when selected, otherwise GitHub.
+    if gitea_ok:
+        ensure_origin(config, repo)
+    elif github_url:
+        ensure_origin(config, repo, url=github_url)
+
+    if target == "both" and github_url is None:
+        warn("Gitea/local setup completed, but GitHub setup failed or was skipped.")
+
     if args.code:
         open_in_vscode()
 
@@ -763,13 +1009,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Add or update the optional GitHub username",
     )
     init_parser = subparsers.add_parser(
-        "init", help="Create a new project locally and on Gitea"
+        "init", help="Create a new project locally and on Gitea/GitHub"
     )
     init_parser.add_argument(
         "repository", nargs="?", help="Repository name (default: directory name)"
     )
     init_parser.add_argument(
         "--code", action="store_true", help="Open the project in VS Code"
+    )
+    init_parser.add_argument(
+        "--to",
+        choices=PUSH_TARGETS,
+        help="Create target (default: ask interactively): gitea, github or both",
     )
     push_parser = subparsers.add_parser(
         "push", help="Commit changes and choose where to push"

@@ -154,7 +154,7 @@ class SetupTests(GitaTestCase):
                 "builtins.input",
                 side_effect=["http://gitea.test", "Alice", "home-gitea", "Octocat"],
             ),
-            patch("getpass.getpass", return_value="super-secret"),
+            patch("getpass.getpass", side_effect=["super-secret", "gh-token-123"]),
             patch.object(gita.GiteaClient, "get_user", return_value={"login": "Alice"}),
         ):
             code, out, err = self.run_cli(["setup"])
@@ -162,6 +162,7 @@ class SetupTests(GitaTestCase):
         self.assertEqual(code, 0, err)
         config = json.loads(self.config_path.read_text(encoding="utf-8"))
         self.assertEqual(config["github_user"], "Octocat")
+        self.assertEqual(config["github_token"], "gh-token-123")
         self.assertIn("git@github.com:Octocat/<repo>.git", out)
 
     def test_setup_github_adds_user_without_touching_gitea_settings(self) -> None:
@@ -169,7 +170,7 @@ class SetupTests(GitaTestCase):
         original = json.loads(self.config_path.read_text(encoding="utf-8"))
         with (
             patch("builtins.input", side_effect=["Octocat"]),
-            patch("getpass.getpass", side_effect=AssertionError("unexpected token prompt")),
+            patch("getpass.getpass", return_value=""),
             patch.object(
                 gita.GiteaClient, "get_user", side_effect=AssertionError("no network")
             ),
@@ -179,18 +180,20 @@ class SetupTests(GitaTestCase):
         self.assertEqual(code, 0, err)
         config = json.loads(self.config_path.read_text(encoding="utf-8"))
         self.assertEqual(config["github_user"], "Octocat")
+        self.assertNotIn("github_token", config)
         for key in ("url", "owner", "ssh_host", "token"):
             self.assertEqual(config[key], original[key])
         self.assertIn("GitHub account saved", out)
 
     def test_setup_github_keeps_existing_user_on_empty_input(self) -> None:
-        self.write_config(github_user="OldUser")
-        with patch("builtins.input", side_effect=[""]):
+        self.write_config(github_user="OldUser", github_token="old-token")
+        with patch("builtins.input", side_effect=[""]), patch("getpass.getpass", return_value=""):
             code, out, err = self.run_cli(["setup", "--github"])
 
         self.assertEqual(code, 0, err)
         config = json.loads(self.config_path.read_text(encoding="utf-8"))
         self.assertEqual(config["github_user"], "OldUser")
+        self.assertEqual(config["github_token"], "old-token")
         self.assertIn("Current GitHub user: OldUser", out)
 
     def test_setup_github_rejects_invalid_username(self) -> None:
@@ -249,7 +252,7 @@ class InitTests(GitaTestCase):
             patch.object(gita.GiteaClient, "repo_exists", return_value=False),
             patch.object(gita.GiteaClient, "create_repo", return_value={}) as create,
         ):
-            code, out, err = self.run_cli(["init", "Veroxin"])
+            code, out, err = self.run_cli(["init", "Veroxin", "--to", "gitea"])
 
         self.assertEqual(code, 0, err)
         create.assert_called_once_with("SilentDev", "Veroxin", private=False)
@@ -265,7 +268,7 @@ class InitTests(GitaTestCase):
             patch.object(gita.GiteaClient, "repo_exists", return_value=True),
             patch.object(gita.GiteaClient, "create_repo") as create,
         ):
-            code, out, err = self.run_cli(["init", "Veroxin"])
+            code, out, err = self.run_cli(["init", "Veroxin", "--to", "gitea"])
 
         self.assertEqual(code, 0, err)
         create.assert_not_called()
@@ -279,7 +282,7 @@ class InitTests(GitaTestCase):
             patch.object(gita, "git", side_effect=fake),
             patch.object(gita.GiteaClient, "repo_exists", return_value=True),
         ):
-            code, _, err = self.run_cli(["init", "Veroxin"])
+            code, _, err = self.run_cli(["init", "Veroxin", "--to", "gitea"])
         self.assertEqual(code, 0, err)
         self.assertNotIn("remote add", " ".join(" ".join(c) for c in calls))
         self.assertIn(

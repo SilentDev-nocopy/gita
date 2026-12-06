@@ -32,8 +32,11 @@ def make_git(
     upstream: bool = False,
     status_files: list[str] | None = None,
     last_commit: tuple[str, str] | None = None,
+    branches: list[str] | None = None,
+    current_branch: str = "main",
 ):
     calls: list[list[str]] = []
+    local_branches = list(branches) if branches is not None else ["main"]
 
     def fake(args, check: bool = True, cwd=None):
         calls.append(list(args))
@@ -62,7 +65,17 @@ def make_git(
         if "@{upstream}" in args:
             return completed(args, 0 if upstream else 128, "origin/main\n" if upstream else "")
         if args[:2] == ["rev-parse", "--abbrev-ref"]:
-            return completed(args, 0, "main\n")
+            return completed(args, 0, f"{current_branch}\n")
+        if args[:3] == ["for-each-ref", "--format=%(refname:short)", "refs/heads"]:
+            return completed(args, 0, "".join(f"{b}\n" for b in local_branches))
+        if args[:2] == ["show-ref", "--verify"]:
+            ref = args[-1] if args else ""
+            name = ref.replace("refs/heads/", "")
+            return completed(args, 0 if name in local_branches else 1)
+        if args[:3] == ["check-ref-format", "--branch"]:
+            name = args[3] if len(args) > 3 else ""
+            bad = not name or any(ch.isspace() for ch in name) or ".." in name or name.startswith("-")
+            return completed(args, 1 if bad else 0)
         if args[0] == "clone":
             (Path.cwd() / args[-1]).mkdir(parents=True, exist_ok=True)
         return completed(args, 0, "done\n")
@@ -229,6 +242,79 @@ class SetupTests(GitaTestCase):
         self.assertIn("gita setup", err)
 
 
+class BranchTests(GitaTestCase):
+    def test_branch_add_creates_without_switch(self) -> None:
+        self.write_config()
+        fake, calls = make_git(repo=True, branches=["main"], current_branch="main")
+        with patch.object(gita, "git", side_effect=fake), patch("builtins.input", side_effect=["1", "feature-x"]):
+            code, out, err = self.run_cli(["branch"])
+        self.assertEqual(code, 0, err)
+        self.assertIn(["branch", "feature-x"], calls)
+        self.assertFalse(any(c[:2] == ["switch", "feature-x"] for c in calls))
+        self.assertIn("not switched", out)
+
+    def test_branch_add_rejects_existing(self) -> None:
+        self.write_config()
+        fake, calls = make_git(repo=True, branches=["main", "dev"], current_branch="main")
+        with patch.object(gita, "git", side_effect=fake), patch("builtins.input", side_effect=["1", "dev"]):
+            code, _, err = self.run_cli(["branch"])
+        self.assertEqual(code, 1)
+        self.assertIn("already exists", err)
+        self.assertFalse(any(c[:2] == ["branch", "dev"] for c in calls))
+
+    def test_branch_switch(self) -> None:
+        self.write_config()
+        fake, calls = make_git(repo=True, branches=["main", "dev"], current_branch="main")
+        with patch.object(gita, "git", side_effect=fake), patch("builtins.input", side_effect=["3", "dev"]):
+            code, out, err = self.run_cli(["branch"])
+        self.assertEqual(code, 0, err)
+        self.assertIn(["switch", "dev"], calls)
+
+    def test_branch_remove_refuses_main_and_current(self) -> None:
+        self.write_config()
+        fake, _ = make_git(repo=True, branches=["main", "dev"], current_branch="dev")
+        with patch.object(gita, "git", side_effect=fake):
+            code, _, err = self.run_cli(["branch", "remove", "main"])
+        self.assertEqual(code, 1)
+        self.assertIn("cannot be removed", err)
+
+        fake2, _ = make_git(repo=True, branches=["main", "dev"], current_branch="dev")
+        with patch.object(gita, "git", side_effect=fake2):
+            code, _, err = self.run_cli(["branch", "remove", "dev"])
+        self.assertEqual(code, 1)
+        self.assertIn("current branch", err)
+
+    def test_branch_remove_and_remove_flag_form(self) -> None:
+        self.write_config()
+        fake, calls = make_git(repo=True, branches=["main", "feature-x"], current_branch="main", remote_url="gitea:SilentDev/Repo.git")
+        with patch.object(gita, "git", side_effect=fake), patch("builtins.input", side_effect=["Yes"]):
+            code, out, err = self.run_cli(["branch", "feature-x", "--remove"])
+        self.assertEqual(code, 0, err)
+        self.assertIn(["branch", "-D", "feature-x"], calls)
+        self.assertIn(["push", "gitea:SilentDev/Repo.git", "--delete", "feature-x"], calls)
+        self.assertIn("Branch removed locally", out)
+
+    def test_branch_remove_cancelled_on_no(self) -> None:
+        self.write_config()
+        fake, calls = make_git(repo=True, branches=["main", "feature-x"], current_branch="main", remote_url="gitea:SilentDev/Repo.git")
+        with patch.object(gita, "git", side_effect=fake), patch("builtins.input", side_effect=["No"]):
+            code, out, err = self.run_cli(["branch", "remove", "feature-x"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("cancelled", out.lower())
+        self.assertFalse(any(c[:1] == ["push"] and "--delete" in c for c in calls))
+        self.assertFalse(any(c[:2] == ["branch", "-D"] for c in calls))
+
+    def test_push_default_enter_selects_main(self) -> None:
+        self.write_config(github_user="SilentDev")
+        fake, calls = make_git(repo=True, remote_url="gitea:SilentDev/Repo.git", branches=["main", "dev"], current_branch="dev", staged=False, upstream=True)
+        # branch choice Enter => main (default), target 1
+        with patch.object(gita, "git", side_effect=fake), patch("builtins.input", side_effect=["", "1"]):
+            code, out, err = self.run_cli(["push"])
+        self.assertEqual(code, 0, err)
+        self.assertIn(["push", "gitea:SilentDev/Repo.git", "main"], calls)
+        self.assertIn("No files will be staged or committed", out)
+
+
 class HelpTests(GitaTestCase):
     def test_help_command_matches_help_flag(self) -> None:
         flag_out, flag_err = io.StringIO(), io.StringIO()
@@ -315,11 +401,16 @@ class PushTests(GitaTestCase):
         self.write_config(github_user="SilentDev")
         return make_git(remote_url=self.PRIMARY, **kwargs)
 
+    @staticmethod
+    def push_inputs(*extra: str) -> list[str]:
+        # first input is the branch selection (Enter => default main)
+        return ["", *extra]
+
     def test_push_asks_target_commits_and_pushes_to_both(self) -> None:
         self.write_config()
         fake, calls = self.fake_both(staged=True, upstream=False)
         with patch.object(gita, "git", side_effect=fake), patch(
-            "builtins.input", side_effect=["3", "New feature"]
+            "builtins.input", side_effect=self.push_inputs("3", "New feature")
         ):
             code, _, err = self.run_cli(["push"])
         self.assertEqual(code, 0, err)
@@ -333,7 +424,7 @@ class PushTests(GitaTestCase):
         self.write_config()
         fake, calls = self.fake_both(staged=False, upstream=True)
         with patch.object(gita, "git", side_effect=fake), patch(
-            "builtins.input", side_effect=["1"]
+            "builtins.input", side_effect=self.push_inputs("1")
         ):
             code, _, err = self.run_cli(["push"])
         self.assertEqual(code, 0, err)
@@ -343,7 +434,9 @@ class PushTests(GitaTestCase):
     def test_push_github_only_via_flag(self) -> None:
         self.write_config()
         fake, calls = self.fake_both(staged=False, upstream=True)
-        with patch.object(gita, "git", side_effect=fake):
+        with patch.object(gita, "git", side_effect=fake), patch(
+            "builtins.input", side_effect=self.push_inputs()
+        ):
             code, _, err = self.run_cli(["push", "--to", "github"])
         self.assertEqual(code, 0, err)
         self.assertIn(["push", self.ARCHIVE, "main"], calls)
@@ -352,7 +445,9 @@ class PushTests(GitaTestCase):
     def test_push_both_without_changes_still_pushes_existing_commits(self) -> None:
         self.write_config()
         fake, calls = self.fake_both(staged=False, upstream=True)
-        with patch.object(gita, "git", side_effect=fake):
+        with patch.object(gita, "git", side_effect=fake), patch(
+            "builtins.input", side_effect=self.push_inputs()
+        ):
             code, out, err = self.run_cli(["push", "--to", "both"])
         self.assertEqual(code, 0, err)
         self.assertIn("No changes to commit", out)
@@ -369,7 +464,9 @@ class PushTests(GitaTestCase):
             staged=False,
             upstream=True,
         )
-        with patch.object(gita, "git", side_effect=fake):
+        with patch.object(gita, "git", side_effect=fake), patch(
+            "builtins.input", side_effect=self.push_inputs()
+        ):
             code, _, err = self.run_cli(["push", "--to", "github"])
 
         self.assertEqual(code, 0, err)
@@ -382,7 +479,7 @@ class PushTests(GitaTestCase):
             remote_url=self.PRIMARY, staged=True, upstream=False
         )
         with patch.object(gita, "git", side_effect=fake), patch(
-            "builtins.input", side_effect=["2"]
+            "builtins.input", side_effect=self.push_inputs("2")
         ):
             code, _, err = self.run_cli(["push"])
 
@@ -395,7 +492,9 @@ class PushTests(GitaTestCase):
     def test_push_both_without_account_warns_and_uses_gitea(self) -> None:
         self.write_config()
         fake, calls = make_git(remote_url=self.PRIMARY, staged=False, upstream=True)
-        with patch.object(gita, "git", side_effect=fake):
+        with patch.object(gita, "git", side_effect=fake), patch(
+            "builtins.input", side_effect=self.push_inputs()
+        ):
             code, _, err = self.run_cli(["push", "--to", "both"])
 
         self.assertEqual(code, 0, err)
@@ -408,7 +507,7 @@ class PushTests(GitaTestCase):
         self.write_config()
         fake, _ = self.fake_both(staged=False, upstream=True)
         with patch.object(gita, "git", side_effect=fake), patch(
-            "builtins.input", side_effect=["9"]
+            "builtins.input", side_effect=self.push_inputs("9")
         ):
             code, _, err = self.run_cli(["push"])
         self.assertEqual(code, 1)
@@ -423,7 +522,9 @@ class PushTests(GitaTestCase):
                 return completed(args, 1, "", "permission denied")
             return fake(args, check=check, cwd=cwd)
 
-        with patch.object(gita, "git", side_effect=failing):
+        with patch.object(gita, "git", side_effect=failing), patch(
+            "builtins.input", side_effect=self.push_inputs()
+        ):
             code, _, err = self.run_cli(["push", "--to", "both"])
         self.assertEqual(code, 1)
         self.assertIn("Push failed for: Gitea", err)

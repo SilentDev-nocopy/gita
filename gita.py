@@ -558,6 +558,178 @@ def ensure_origin(config: dict[str, str], repo: str, *, url: str | None = None) 
         success(f"Origin remote already points to: {url}")
 
 
+# ---------------------------------------------------------------------------
+# Branch helpers
+# ---------------------------------------------------------------------------
+
+BRANCH_ACTIONS = ("add", "remove", "switch")
+
+
+def list_local_branches() -> list[str]:
+    result = git(["for-each-ref", "--format=%(refname:short)", "refs/heads"], check=False)
+    if result.returncode != 0:
+        return []
+    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
+def local_branch_exists(name: str) -> bool:
+    result = git(["show-ref", "--verify", "--quiet", f"refs/heads/{name}"], check=False)
+    return result.returncode == 0
+
+
+def current_branch_name(*, allow_detached: bool = False) -> str:
+    branch = git(["rev-parse", "--abbrev-ref", "HEAD"])
+    name = branch.stdout.strip()
+    if not name:
+        raise GitaError("Could not determine the current branch.")
+    if name == "HEAD" and not allow_detached:
+        raise GitaError("Cannot continue from a detached HEAD.")
+    return name
+
+
+def validate_branch_name(name: str) -> str:
+    name = name.strip()
+    if not name:
+        raise GitaError("Branch name cannot be empty.")
+    if any(ch.isspace() for ch in name):
+        raise GitaError("Branch name cannot contain whitespace.")
+    result = git(["check-ref-format", "--branch", name], check=False)
+    if result.returncode != 0:
+        raise GitaError(f"Invalid branch name: {name}")
+    return name
+
+
+def choose_branch_action(args: argparse.Namespace) -> str:
+    action = getattr(args, "action", None)
+    if action in BRANCH_ACTIONS:
+        return action
+    # convenience forms: gita branch <name> --remove
+    if getattr(args, "remove", False):
+        return "remove"
+    info("What should gita do with the branch?")
+    info("  1) add")
+    info("  2) remove")
+    info("  3) switch")
+    try:
+        value = input("Choice: ").strip().lower()
+    except EOFError:
+        raise GitaError("Branch action selection was interrupted.") from None
+    choices = {"1": "add", "2": "remove", "3": "switch", "add": "add", "remove": "remove", "switch": "switch"}
+    if value not in choices:
+        raise GitaError("Invalid choice. Enter 1, 2 or 3 (add/remove/switch).")
+    return choices[value]
+
+
+def prompt_branch_name(action: str) -> str:
+    try:
+        value = input(f"Branch name to {action}: ").strip()
+    except EOFError:
+        raise GitaError("Branch name input was interrupted.") from None
+    return validate_branch_name(value)
+
+
+def resolve_branch_name(args: argparse.Namespace, action: str) -> str:
+    # Supported forms:
+    #   gita branch add foo
+    #   gita branch foo --remove
+    #   gita branch foo          (action chosen interactively later? we handle earlier)
+    name = getattr(args, "name", None)
+    action_arg = getattr(args, "action", None)
+    if action_arg in BRANCH_ACTIONS and name:
+        return validate_branch_name(name)
+    # if action was inferred (e.g. --remove) and first positional ended up in action
+    if action_arg not in BRANCH_ACTIONS and action_arg:
+        # action_arg is actually a branch name in this parse shape
+        return validate_branch_name(action_arg)
+    if name:
+        return validate_branch_name(name)
+    return prompt_branch_name(action)
+
+def confirm_yes_no(prompt: str) -> bool:
+    try:
+        value = input(f"{prompt} [Yes/No]: ").strip().lower()
+    except EOFError:
+        raise GitaError("Confirmation input was interrupted.") from None
+    if value in ("yes", "y"):
+        return True
+    if value in ("no", "n", ""):
+        return False
+    raise GitaError("Invalid choice. Please answer Yes or No.")
+
+
+def collect_remote_push_urls(config: dict[str, str] | None = None) -> list[tuple[str, str]]:
+    # Return remote push URLs (label, url) for branch delete targets.
+    config = config or {}
+    urls: list[tuple[str, str]] = []
+    primary_res = git(["remote", "get-url", "origin"], check=False)
+    primary_url = primary_res.stdout.strip() if primary_res.returncode == 0 else ""
+    if not primary_url:
+        return urls
+
+    primary_label = "GitHub" if "github.com" in primary_url.lower() else "Gitea/origin"
+    urls.append((primary_label, primary_url))
+
+    archive = configured_push_url(primary_url)
+    github_user = config.get("github_user")
+    if archive:
+        urls.append(("GitHub" if "github.com" in archive.lower() else "remote", archive))
+    elif github_user:
+        try:
+            urls.append(("GitHub", github_push_url(github_user, repo_name_from_url(primary_url))))
+        except GitaError:
+            pass
+
+    seen: set[str] = set()
+    out: list[tuple[str, str]] = []
+    for label, url in urls:
+        if url and url not in seen:
+            seen.add(url)
+            out.append((label, url))
+    return out
+
+
+
+def choose_push_branch(args: argparse.Namespace) -> str:
+    selected = getattr(args, "branch", None)
+    if selected:
+        name = validate_branch_name(selected)
+        if not local_branch_exists(name):
+            raise GitaError(f"Branch does not exist locally: {name}")
+        return name
+
+    branches = list_local_branches()
+    current = current_branch_name(allow_detached=True)
+    default = "main" if "main" in branches else (current if current != "HEAD" and current in branches else (branches[0] if branches else "main"))
+
+    if not branches:
+        # no local heads (unlikely) - fall back to current/default
+        return default
+
+    info("Which branch should be pushed?")
+    for i, name in enumerate(branches, start=1):
+        marker = " (current)" if name == current else ""
+        default_marker = " [default]" if name == default else ""
+        info(f"  {i}) {name}{marker}{default_marker}")
+    try:
+        value = input(f"Choice [{default}]: ").strip()
+    except EOFError:
+        raise GitaError("Branch selection was interrupted.") from None
+
+    if not value:
+        chosen = default
+    elif value.isdigit():
+        idx = int(value)
+        if idx < 1 or idx > len(branches):
+            raise GitaError("Invalid branch choice.")
+        chosen = branches[idx - 1]
+    else:
+        chosen = validate_branch_name(value)
+
+    if not local_branch_exists(chosen):
+        raise GitaError(f"Branch does not exist locally: {chosen}")
+    return chosen
+
+
 def open_in_vscode() -> None:
     if shutil.which("code") is None:
         warn("The 'code' command is not available, so the editor was not opened.")
@@ -841,6 +1013,7 @@ def cmd_push(args: argparse.Namespace, config_path: Path | None = None) -> None:
     require_repo()
     config = load_config(config_path)
     primary = require_origin()
+    branch_name = choose_push_branch(args)
     target = choose_push_target(args)
 
     github_user = config.get("github_user")
@@ -860,24 +1033,29 @@ def cmd_push(args: argparse.Namespace, config_path: Path | None = None) -> None:
             "Add one with: gita setup --github"
         )
 
-    git(["add", "-A"])
-    staged = git(["diff", "--cached", "--quiet"], check=False).returncode != 0
-    if staged:
-        try:
-            message = input("Commit message: ").strip()
-        except EOFError:
-            raise GitaError("Commit message input was interrupted.") from None
-        if not message:
-            raise GitaError("The commit message cannot be empty.")
-        git(["commit", "-m", message])
-        success("Commit created.")
-    else:
-        info("No changes to commit; pushing existing commits.")
-
-    branch = git(["rev-parse", "--abbrev-ref", "HEAD"])
-    branch_name = branch.stdout.strip()
-    if not branch_name or branch_name == "HEAD":
+    current = current_branch_name(allow_detached=True)
+    if current == "HEAD":
         raise GitaError("Cannot push from a detached HEAD.")
+
+    if current == branch_name:
+        git(["add", "-A"])
+        staged = git(["diff", "--cached", "--quiet"], check=False).returncode != 0
+        if staged:
+            try:
+                message = input("Commit message: ").strip()
+            except EOFError:
+                raise GitaError("Commit message input was interrupted.") from None
+            if not message:
+                raise GitaError("The commit message cannot be empty.")
+            git(["commit", "-m", message])
+            success("Commit created.")
+        else:
+            info("No changes to commit; pushing existing commits.")
+    else:
+        info(
+            f"Pushing local branch '{branch_name}' (current branch is '{current}'). "
+            "No files will be staged or committed."
+        )
 
     destinations: list[tuple[str, str]] = []
     if target in ("gitea", "both"):
@@ -900,7 +1078,8 @@ def cmd_push(args: argparse.Namespace, config_path: Path | None = None) -> None:
             ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
             check=False,
         )
-        if upstream.returncode != 0:
+        # set upstream only when pushing the current branch
+        if upstream.returncode != 0 and current == branch_name:
             git(["fetch", "origin", branch_name], check=False)
             git(
                 ["branch", "--set-upstream-to", f"origin/{branch_name}", branch_name],
@@ -933,6 +1112,75 @@ def cmd_commit(args: argparse.Namespace, config_path: Path | None = None) -> Non
     if output:
         info(output)
     success("Commit created (push was not performed automatically).")
+
+
+def cmd_branch(args: argparse.Namespace, config_path: Path | None = None) -> None:
+    config = load_config(config_path)
+    require_repo()
+    action = choose_branch_action(args)
+    name = resolve_branch_name(args, action)
+
+    if action == "add":
+        if local_branch_exists(name):
+            raise GitaError(f"Branch already exists: {name}")
+        git(["branch", name])
+        success(f"Branch created: {name} (not switched)")
+        return
+
+    if action == "switch":
+        if not local_branch_exists(name):
+            raise GitaError(f"Branch does not exist: {name}")
+        git(["switch", name])
+        success(f"Switched to branch: {name}")
+        return
+
+    # remove (local + remotes)
+    if name == "main":
+        raise GitaError("The 'main' branch cannot be removed.")
+    current = current_branch_name(allow_detached=True)
+    if current == name:
+        raise GitaError(f"Cannot remove the current branch: {name}")
+
+    local_exists = local_branch_exists(name)
+    remote_targets = collect_remote_push_urls(config)
+    if not local_exists and not remote_targets:
+        raise GitaError(f"Branch does not exist: {name}")
+
+    if not confirm_yes_no(f"Remove branch '{name}' everywhere (local + remotes)?"):
+        info("Branch removal cancelled.")
+        return
+
+    failures: list[str] = []
+    deleted_any = False
+
+    for label, url in remote_targets:
+        result = git(["push", url, "--delete", name], check=False)
+        if result.returncode == 0:
+            success(f"Deleted remote branch on {label}: {name}")
+            deleted_any = True
+            continue
+        details = (result.stderr or result.stdout or "").strip()
+        lower = details.lower()
+        if "remote ref does not exist" in lower or "couldn't find remote ref" in lower or "not found" in lower:
+            info(f"Remote branch not found on {label}: {name}")
+        else:
+            warn(f"Could not delete remote branch on {label}: {details}")
+            failures.append(label)
+
+    if local_exists:
+        result = git(["branch", "-D", name], check=False)
+        if result.returncode == 0:
+            success(f"Branch removed locally: {name}")
+            deleted_any = True
+        else:
+            details = (result.stderr or result.stdout or "").strip()
+            warn(f"Could not delete local branch: {details}")
+            failures.append("local")
+
+    if failures:
+        raise GitaError("Branch removal failed for: " + ", ".join(failures))
+    if not deleted_any and not local_exists:
+        raise GitaError(f"Branch does not exist: {name}")
 
 
 def cmd_status(_: argparse.Namespace, config_path: Path | None = None) -> None:
@@ -1037,6 +1285,20 @@ def build_parser() -> argparse.ArgumentParser:
     clone_parser = subparsers.add_parser("clone", help="Clone a repository over SSH")
     clone_parser.add_argument("repository", help="Repository name on Gitea")
     subparsers.add_parser("list", help="List repositories on Gitea")
+
+    branch_parser = subparsers.add_parser(
+        "branch", help="Manage local branches (add/remove/switch)"
+    )
+    branch_parser.add_argument(
+        "action",
+        nargs="?",
+        help="Action: add, remove, or switch (or a branch name when used with --remove)",
+    )
+    branch_parser.add_argument("name", nargs="?", help="Branch name")
+    branch_parser.add_argument(
+        "--remove", action="store_true", help="Remove the named branch"
+    )
+
     subparsers.add_parser("help", help="Show this help message and exit")
     return parser
 
@@ -1050,6 +1312,7 @@ COMMANDS = {
     "stat": cmd_status,
     "clone": cmd_clone,
     "list": cmd_list,
+    "branch": cmd_branch,
 }
 
 

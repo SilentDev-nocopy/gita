@@ -18,7 +18,9 @@ Alternatives: `python3 gita.py --help`, or `pip install -e .` (which also
 provides a `gita` command). The installer will not overwrite an existing
 `gita` link by accident; use `./install.sh --force` if you really want to.
 The target directory can be changed with the `GITA_BIN_DIR` environment
-variable.
+variable. The installer also installs static Bash tab completion for `gita`
+(commands and flags). For Zsh, source `completions/gita.zsh`; for Fish, source
+`completions/gita.fish` (or copy it to your Fish completions directory).
 
 Before the first use:
 
@@ -80,6 +82,18 @@ is already a Git repository (or inside one) — use an empty directory, or
 
 The config path can be overridden with the `GITA_CONFIG` environment variable
 (useful for tests).
+
+## Tab completion
+
+Static shell completions are included in `completions/`. They complete command
+names and flags (for example `setup --github` or `push --to gitea|github|both`);
+they do not fetch repository names.
+
+- Bash: installed automatically by `./install.sh` to
+  `~/.local/share/bash-completion/completions/gita` (open a new terminal, or
+  run `source completions/gita.bash`).
+- Zsh: `source /path/to/gita/completions/gita.zsh`
+- Fish: `source /path/to/gita/completions/gita.fish`
 
 ## Colors
 

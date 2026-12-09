@@ -1,0 +1,36 @@
+# Fish completion for gita.
+
+function __fish_gita_needs_command
+    set -l cmd (commandline -opc)
+    test (count $cmd) -eq 1
+end
+
+function __fish_gita_using_command
+    set -l cmd (commandline -opc)
+    test (count $cmd) -ge 2; and test "$cmd[2]" = "$argv[1]"
+end
+
+complete -c gita -f
+complete -c gita -n '__fish_gita_needs_command' -s h -l help -d 'Show help message and exit'
+complete -c gita -n '__fish_gita_needs_command' -a setup -d 'Configure Gita (Gitea URL, owner, SSH alias, token, optional GitHub user)'
+complete -c gita -n '__fish_gita_needs_command' -a init -d 'Create a new project locally and on Gitea'
+complete -c gita -n '__fish_gita_needs_command' -a push -d 'Commit changes and choose where to push'
+complete -c gita -n '__fish_gita_needs_command' -a pull -d 'Pull changes from origin'
+complete -c gita -n '__fish_gita_needs_command' -a commit -d 'Commit without pushing'
+complete -c gita -n '__fish_gita_needs_command' -a stat -d 'List changed files and show the last commit'
+complete -c gita -n '__fish_gita_needs_command' -a clone -d 'Clone a repository over SSH'
+complete -c gita -n '__fish_gita_needs_command' -a list -d 'List repositories on Gitea'
+complete -c gita -n '__fish_gita_needs_command' -a help -d 'Show this help message and exit'
+
+complete -c gita -n '__fish_gita_using_command setup' -l github -d 'Add or update the optional GitHub username'
+complete -c gita -n '__fish_gita_using_command setup' -s h -l help -d 'Show help message and exit'
+complete -c gita -n '__fish_gita_using_command init' -l code -d 'Open the project in VS Code'
+complete -c gita -n '__fish_gita_using_command init' -s h -l help -d 'Show help message and exit'
+complete -c gita -n '__fish_gita_using_command push' -l to -r -a 'gitea github both' -d 'Push target'
+complete -c gita -n '__fish_gita_using_command push' -s h -l help -d 'Show help message and exit'
+complete -c gita -n '__fish_gita_using_command commit' -s h -l help -d 'Show help message and exit'
+complete -c gita -n '__fish_gita_using_command pull' -s h -l help -d 'Show help message and exit'
+complete -c gita -n '__fish_gita_using_command stat' -s h -l help -d 'Show help message and exit'
+complete -c gita -n '__fish_gita_using_command clone' -s h -l help -d 'Show help message and exit'
+complete -c gita -n '__fish_gita_using_command list' -s h -l help -d 'Show help message and exit'
+complete -c gita -n '__fish_gita_using_command help' -s h -l help -d 'Show help message and exit'

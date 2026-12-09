@@ -1,0 +1,49 @@
+# Bash completion for gita.
+# Source this file or install it as:
+#   ~/.local/share/bash-completion/completions/gita
+
+_gita_completions() {
+    local cur prev words cword
+    if declare -F _init_completion >/dev/null 2>&1; then
+        _init_completion || return
+    else
+        COMPREPLY=()
+        cur="${COMP_WORDS[COMP_CWORD]}"
+        prev="${COMP_WORDS[COMP_CWORD-1]}"
+        words=("${COMP_WORDS[@]}")
+        cword=$COMP_CWORD
+    fi
+
+    local commands="setup init push pull commit stat clone list help"
+    local global_opts="-h --help"
+
+    if [[ $cword -eq 1 ]]; then
+        COMPREPLY=( $(compgen -W "${commands} ${global_opts}" -- "$cur") )
+        return
+    fi
+
+    local cmd="${words[1]}"
+    case "$cmd" in
+        setup)
+            COMPREPLY=( $(compgen -W "--github -h --help" -- "$cur") )
+            ;;
+        init)
+            COMPREPLY=( $(compgen -W "--code -h --help" -- "$cur") )
+            ;;
+        push)
+            if [[ "$prev" == "--to" ]]; then
+                COMPREPLY=( $(compgen -W "gitea github both" -- "$cur") )
+            else
+                COMPREPLY=( $(compgen -W "--to -h --help" -- "$cur") )
+            fi
+            ;;
+        commit|pull|stat|clone|list|help)
+            COMPREPLY=( $(compgen -W "-h --help" -- "$cur") )
+            ;;
+        *)
+            COMPREPLY=()
+            ;;
+    esac
+}
+
+complete -F _gita_completions gita

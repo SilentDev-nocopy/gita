@@ -578,8 +578,13 @@ def local_branch_exists(name: str) -> bool:
 
 
 def current_branch_name(*, allow_detached: bool = False) -> str:
-    branch = git(["rev-parse", "--abbrev-ref", "HEAD"])
-    name = branch.stdout.strip()
+    branch = git(["rev-parse", "--abbrev-ref", "HEAD"], check=False)
+    if branch.returncode == 0:
+        name = branch.stdout.strip()
+    else:
+        # unborn HEAD (fresh repo with no commits yet)
+        sym = git(["symbolic-ref", "--short", "HEAD"], check=False)
+        name = sym.stdout.strip() if sym.returncode == 0 else ""
     if not name:
         raise GitaError("Could not determine the current branch.")
     if name == "HEAD" and not allow_detached:
@@ -693,16 +698,19 @@ def choose_push_branch(args: argparse.Namespace) -> str:
     selected = getattr(args, "branch", None)
     if selected:
         name = validate_branch_name(selected)
-        if not local_branch_exists(name):
+        # allow unborn HEAD branch name (fresh repo, no commits yet)
+        branches = list_local_branches()
+        if branches and not local_branch_exists(name):
             raise GitaError(f"Branch does not exist locally: {name}")
         return name
 
     branches = list_local_branches()
     current = current_branch_name(allow_detached=True)
-    default = "main" if "main" in branches else (current if current != "HEAD" and current in branches else (branches[0] if branches else "main"))
+    default = "main" if ("main" in branches or not branches) else (current if current != "HEAD" and current in branches else (branches[0] if branches else "main"))
 
     if not branches:
-        # no local heads (unlikely) - fall back to current/default
+        # unborn HEAD (fresh repo, no commits yet) - no local refs to list
+        info(f"No local commits yet. Pushing current branch: {default}")
         return default
 
     info("Which branch should be pushed?")
@@ -1009,6 +1017,42 @@ def cmd_init(args: argparse.Namespace, config_path: Path | None = None) -> None:
         open_in_vscode()
 
 
+def record_last_push(branch: str, targets: list[str]) -> None:
+    if not targets:
+        return
+    # local-only metadata for `gita stat`
+    git(["config", "--local", "gita.lastPushBranch", branch], check=False)
+    git(["config", "--local", "gita.lastPushTargets", ",".join(targets)], check=False)
+    git(["config", "--local", "gita.lastPushAt", ""], check=False)
+    # store a simple timestamp without importing datetime in awkward ways
+    ts = subprocess.run(["date", "+%Y-%m-%d %H:%M:%S %Z"], text=True, capture_output=True, check=False)
+    stamp = (ts.stdout or "").strip()
+    if stamp:
+        git(["config", "--local", "gita.lastPushAt", stamp], check=False)
+
+
+def read_last_push() -> dict[str, str]:
+    out: dict[str, str] = {}
+    for key, cfg in (
+        ("branch", "gita.lastPushBranch"),
+        ("targets", "gita.lastPushTargets"),
+        ("at", "gita.lastPushAt"),
+    ):
+        res = git(["config", "--local", "--get", cfg], check=False)
+        if res.returncode == 0:
+            val = (res.stdout or "").strip()
+            if val:
+                out[key] = val
+    return out
+
+
+def classify_remote_label(url: str) -> str:
+    lower = (url or "").lower()
+    if "github.com" in lower:
+        return "GitHub"
+    return "Gitea"
+
+
 def cmd_push(args: argparse.Namespace, config_path: Path | None = None) -> None:
     require_repo()
     config = load_config(config_path)
@@ -1052,6 +1096,9 @@ def cmd_push(args: argparse.Namespace, config_path: Path | None = None) -> None:
         else:
             info("No changes to commit; pushing existing commits.")
     else:
+        # allow pushing a named local branch even from unborn HEAD; block only true detached HEAD
+        if not local_branch_exists(branch_name):
+            raise GitaError(f"Branch does not exist locally: {branch_name}")
         info(
             f"Pushing local branch '{branch_name}' (current branch is '{current}'). "
             "No files will be staged or committed."
@@ -1064,14 +1111,19 @@ def cmd_push(args: argparse.Namespace, config_path: Path | None = None) -> None:
         destinations.append(("GitHub", archive))
 
     failures: list[str] = []
+    pushed: list[str] = []
     for label, url in destinations:
         result = git(["push", url, branch_name], check=False)
         if result.returncode == 0:
             success(f"Pushed to {label}: {url}")
+            pushed.append(label)
         else:
             details = (result.stderr or result.stdout or "").strip()
             warn(f"Push to {label} failed: {details}")
             failures.append(label)
+
+    if pushed:
+        record_last_push(branch_name, pushed)
 
     if not failures and any(label == "Gitea" for label, _ in destinations):
         upstream = git(
@@ -1205,6 +1257,27 @@ def cmd_status(_: argparse.Namespace, config_path: Path | None = None) -> None:
         if len(lines) >= 2 and lines[0].strip():
             info(f"\nLast commit: {lines[0].strip()} ({lines[1].strip()})")
 
+    # Last push info (recorded by gita push)
+    last = read_last_push()
+    if last:
+        targets = last.get("targets", "?")
+        # normalize display
+        parts = [p.strip() for p in targets.replace("+", ",").split(",") if p.strip()]
+        pretty_targets = " + ".join(parts) if parts else targets
+        branch = last.get("branch", "?")
+        when = last.get("at")
+        msg = f"\nLast push: {pretty_targets} (branch: {branch})"
+        if when:
+            msg += f" at {when}"
+        info(msg)
+    else:
+        # Fallback: show upstream branch if known
+        upstream = git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], check=False)
+        if upstream.returncode == 0 and upstream.stdout.strip():
+            info(f"\nLast push: unknown (upstream: {upstream.stdout.strip()})")
+        else:
+            info("\nLast push: unknown (no gita push recorded yet)")
+
 
 def cmd_clone(args: argparse.Namespace, config_path: Path | None = None) -> None:
     config = load_config(config_path)
@@ -1299,7 +1372,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--remove", action="store_true", help="Remove the named branch"
     )
 
-    subparsers.add_parser("help", help="Show this help message and exit")
+    help_parser = subparsers.add_parser("help", help="Show this help message and exit")
+    help_parser.add_argument("topic", nargs="?", help="Command to show help for")
     return parser
 
 
@@ -1316,6 +1390,21 @@ COMMANDS = {
 }
 
 
+def print_command_help(parser: argparse.ArgumentParser, topic: str) -> None:
+    subparsers_action = next(
+        (a for a in parser._actions if isinstance(a, argparse._SubParsersAction)),
+        None,
+    )
+    if subparsers_action is None:
+        parser.print_help()
+        return
+    name = {"status": "stat"}.get(topic, topic)
+    sub = subparsers_action.choices.get(name)
+    if sub is None:
+        raise GitaError(f"Unknown command: {topic}. Run: gita help")
+    sub.print_help()
+
+
 def main(argv: list[str] | None = None) -> int:
     try:
         parser = build_parser()
@@ -1324,7 +1413,11 @@ def main(argv: list[str] | None = None) -> int:
             arguments[0] = "stat"  # legacy alias, hidden from help
         args = parser.parse_args(arguments)
         if args.command == "help":
-            parser.print_help()
+            topic = getattr(args, "topic", None)
+            if topic:
+                print_command_help(parser, topic)
+            else:
+                parser.print_help()
             return 0
         COMMANDS[args.command](args)
         return 0

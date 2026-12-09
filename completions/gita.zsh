@@ -1,0 +1,55 @@
+#compdef gita
+
+_gita() {
+  local -a commands
+  commands=(
+    'setup:Configure Gita (Gitea URL, owner, SSH alias, token, optional GitHub user)'
+    'init:Create a new project locally and on Gitea'
+    'push:Commit changes and choose where to push'
+    'pull:Pull changes from origin'
+    'commit:Commit without pushing'
+    'stat:List changed files and show the last commit'
+    'clone:Clone a repository over SSH'
+    'list:List repositories on Gitea'
+    'help:Show this help message and exit'
+  )
+
+  _arguments -C \
+    '(-h --help)'{-h,--help}'[Show help message and exit]' \
+    '1:command:->command' \
+    '*::arg:->args'
+
+  case $state in
+    command)
+      _describe -t commands 'gita command' commands
+      ;;
+    args)
+      case $words[1] in
+        setup)
+          _arguments \
+            '--github[Add or update the optional GitHub username]' \
+            '(-h --help)'{-h,--help}'[Show help message and exit]'
+          ;;
+        init)
+          _arguments \
+            '--code[Open the project in VS Code]' \
+            '(-h --help)'{-h,--help}'[Show help message and exit]' \
+            '1:repository name:'
+          ;;
+        push)
+          _arguments \
+            '--to[Push target]:target:(gitea github both)' \
+            '(-h --help)'{-h,--help}'[Show help message and exit]'
+          ;;
+        commit|clone)
+          _arguments '(-h --help)'{-h,--help}'[Show help message and exit]' '1:argument:'
+          ;;
+        *)
+          _arguments '(-h --help)'{-h,--help}'[Show help message and exit]'
+          ;;
+      esac
+      ;;
+  esac
+}
+
+_gita "$@"

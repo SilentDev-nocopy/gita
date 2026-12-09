@@ -5,8 +5,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 SOURCE="$SCRIPT_DIR/gita.py"
+COMPLETION_SOURCE="$SCRIPT_DIR/completions/gita.bash"
 BIN_DIR="${GITA_BIN_DIR:-${XDG_BIN_HOME:-$HOME/.local/bin}}"
 LINK="$BIN_DIR/gita"
+COMPLETION_DIR="${GITA_COMPLETION_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion/completions}"
+COMPLETION_LINK="$COMPLETION_DIR/gita"
 
 if [[ ! -f "$SOURCE" ]]; then
     echo "Error: cannot find gita.py at: $SOURCE" >&2
@@ -33,6 +36,28 @@ if [[ -e "$LINK" || -L "$LINK" ]]; then
 else
     ln -s "$SOURCE" "$LINK"
     echo "Done: $LINK -> $SOURCE"
+fi
+
+if [[ -f "$COMPLETION_SOURCE" ]]; then
+    mkdir -p "$COMPLETION_DIR"
+    if [[ -e "$COMPLETION_LINK" || -L "$COMPLETION_LINK" ]]; then
+        current_completion="$(readlink -f "$COMPLETION_LINK" 2>/dev/null || true)"
+        if [[ "$current_completion" == "$COMPLETION_SOURCE" ]]; then
+            echo "Bash completion is already installed: $COMPLETION_LINK"
+        else
+            if [[ "${1:-}" != "--force" ]]; then
+                echo "Warning: $COMPLETION_LINK already exists; not replacing it. Use --force to replace." >&2
+            else
+                rm -f "$COMPLETION_LINK"
+                ln -s "$COMPLETION_SOURCE" "$COMPLETION_LINK"
+                echo "Bash completion replaced: $COMPLETION_LINK -> $COMPLETION_SOURCE"
+            fi
+        fi
+    else
+        ln -s "$COMPLETION_SOURCE" "$COMPLETION_LINK"
+        echo "Bash completion installed: $COMPLETION_LINK -> $COMPLETION_SOURCE"
+    fi
+    echo "Open a new terminal, or run: source \"$COMPLETION_SOURCE\""
 fi
 
 echo "You can now run: gita --help"

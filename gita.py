@@ -483,6 +483,12 @@ def repo_name_from_url(url: str) -> str:
         ) from None
 
 
+def looks_like_git_url(value: str) -> bool:
+    """Return True when the value looks like a full git URL instead of a repo name."""
+    value = value.strip()
+    return "://" in value or value.startswith("git@") or (":" in value and "/" in value)
+
+
 def github_push_url(user: str, repo: str) -> str:
     """Build the SSH push URL for the optional GitHub archive."""
     return f"git@github.com:{user}/{repo}.git"
@@ -1303,12 +1309,19 @@ def cmd_status(_: argparse.Namespace, config_path: Path | None = None) -> None:
 
 
 def cmd_clone(args: argparse.Namespace, config_path: Path | None = None) -> None:
-    config = load_config(config_path)
-    repo = validate_repo_name(args.repository)
+    source = args.repository.strip()
+    if looks_like_git_url(source):
+        repo = repo_name_from_url(source)
+        remote = source
+    else:
+        config = load_config(config_path)
+        repo = validate_repo_name(source)
+        remote = ssh_remote(config, repo)
+
     target = Path(repo)
     if target.exists():
         raise GitaError(f"Directory {target} already exists; nothing will be overwritten.")
-    git(["clone", ssh_remote(config, repo), str(target)])
+    git(["clone", remote, str(target)])
     success(f"Repository cloned: {target}")
 
 
@@ -1378,8 +1391,12 @@ def build_parser() -> argparse.ArgumentParser:
     commit_parser = subparsers.add_parser("commit", help="Commit without pushing")
     commit_parser.add_argument("message", help="Commit message (in quotes)")
     subparsers.add_parser("stat", help="List changed files and show the last commit")
-    clone_parser = subparsers.add_parser("clone", help="Clone a repository over SSH")
-    clone_parser.add_argument("repository", help="Repository name on Gitea")
+    clone_parser = subparsers.add_parser(
+        "clone", help="Clone a repository by name (SSH) or by a full git URL"
+    )
+    clone_parser.add_argument(
+        "repository", help="Repository name on Gitea, or a full HTTPS/SSH git URL"
+    )
     subparsers.add_parser("list", help="List repositories on Gitea")
 
     branch_parser = subparsers.add_parser(

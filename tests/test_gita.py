@@ -677,6 +677,24 @@ class CloneAndListTests(GitaTestCase):
         self.assertEqual(code, 1)
         self.assertIn("already exists", err)
 
+    def test_clone_accepts_full_https_url_without_config(self) -> None:
+        fake, calls = make_git(repo=False)
+        with (
+            patch.object(gita, "git", side_effect=fake),
+            patch.object(gita, "load_config", side_effect=AssertionError("config should not be required")),
+        ):
+            code, out, err = self.run_cli(["clone", "https://github.com/Someone/CoolRepo.git"])
+        self.assertEqual(code, 0, err)
+        self.assertIn(["clone", "https://github.com/Someone/CoolRepo.git", "CoolRepo"], calls)
+        self.assertIn("cloned", out)
+
+    def test_clone_accepts_full_ssh_url(self) -> None:
+        fake, calls = make_git(repo=False)
+        with patch.object(gita, "git", side_effect=fake):
+            code, out, err = self.run_cli(["clone", "git@github.com:Someone/CoolRepo.git"])
+        self.assertEqual(code, 0, err)
+        self.assertIn(["clone", "git@github.com:Someone/CoolRepo.git", "CoolRepo"], calls)
+
     def test_list_shows_names_and_visibility(self) -> None:
         self.write_config()
         repos = [

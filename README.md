@@ -57,7 +57,7 @@ selected.
 | `gita commit "MESSAGE"` | `git add -A` and commit without pushing |
 | `gita pull` | Pull changes from `origin` |
 | `gita stat` | List changed files (one per line) and show the last commit message with its date; `gita status` still works as a hidden alias |
-| `gita clone NAME` | Clone over SSH into a directory named after the repository |
+| `gita clone NAME\|URL` | Clone by repository name (SSH, from config) or by a full HTTPS/SSH git URL |
 | `gita list` | List repositories owned by the configured owner with public/private visibility |
 | `gita branch [add\|remove\|switch\|list] [NAME]` | Manage local branches: add, remove, switch, or list selectable local branches |
 | `gita help` | Show the same help text as `gita --help` |

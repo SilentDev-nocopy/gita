@@ -59,6 +59,7 @@ selected.
 | `gita stat` | List changed files (one per line) and show the last commit message with its date; `gita status` still works as a hidden alias |
 | `gita clone NAME` | Clone over SSH into a directory named after the repository |
 | `gita list` | List repositories owned by the configured owner with public/private visibility |
+| `gita branch [add\|remove\|switch\|list] [NAME]` | Manage local branches: add, remove, switch, or list selectable local branches |
 | `gita help` | Show the same help text as `gita --help` |
 
 Repositories are set up with Gitea as the `origin` SSH URL. `gita push` asks

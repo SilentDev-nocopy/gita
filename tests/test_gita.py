@@ -243,6 +243,35 @@ class SetupTests(GitaTestCase):
 
 
 class BranchTests(GitaTestCase):
+    def test_branch_list_shows_current_marker(self) -> None:
+        self.write_config()
+        fake, calls = make_git(repo=True, branches=["main", "dev"], current_branch="dev")
+        with patch.object(gita, "git", side_effect=fake):
+            code, out, err = self.run_cli(["branch", "list"])
+
+        self.assertEqual(code, 0, err)
+        self.assertIn("* dev (current)", out)
+        self.assertIn("  main", out)
+        self.assertFalse(any(c[:2] == ["branch", "dev"] for c in calls))
+
+    def test_branch_list_via_interactive_choice(self) -> None:
+        self.write_config()
+        fake, _ = make_git(repo=True, branches=["main"], current_branch="main")
+        with patch.object(gita, "git", side_effect=fake), patch("builtins.input", side_effect=["4"]):
+            code, out, err = self.run_cli(["branch"])
+
+        self.assertEqual(code, 0, err)
+        self.assertIn("* main (current)", out)
+
+    def test_branch_list_without_local_branches(self) -> None:
+        self.write_config()
+        fake, _ = make_git(repo=True, branches=[], current_branch="main")
+        with patch.object(gita, "git", side_effect=fake):
+            code, out, err = self.run_cli(["branch", "list"])
+
+        self.assertEqual(code, 0, err)
+        self.assertIn("No local branches found.", out)
+
     def test_branch_add_creates_without_switch(self) -> None:
         self.write_config()
         fake, calls = make_git(repo=True, branches=["main"], current_branch="main")

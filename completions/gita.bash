@@ -14,7 +14,7 @@ _gita_completions() {
         cword=$COMP_CWORD
     fi
 
-    local commands="setup init push pull commit stat clone list help"
+    local commands="setup init push pull commit stat clone list branch help"
     local global_opts="-h --help"
 
     if [[ $cword -eq 1 ]]; then
@@ -28,7 +28,7 @@ _gita_completions() {
             COMPREPLY=( $(compgen -W "--github -h --help" -- "$cur") )
             ;;
         init)
-            COMPREPLY=( $(compgen -W "--code -h --help" -- "$cur") )
+            COMPREPLY=( $(compgen -W "--code --to -h --help" -- "$cur") )
             ;;
         push)
             if [[ "$prev" == "--to" ]]; then
@@ -36,6 +36,9 @@ _gita_completions() {
             else
                 COMPREPLY=( $(compgen -W "--to -h --help" -- "$cur") )
             fi
+            ;;
+        branch)
+            COMPREPLY=( $(compgen -W "add remove switch list --remove -h --help" -- "$cur") )
             ;;
         commit|pull|stat|clone|list|help)
             COMPREPLY=( $(compgen -W "-h --help" -- "$cur") )

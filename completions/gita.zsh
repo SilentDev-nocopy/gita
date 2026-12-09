@@ -11,6 +11,7 @@ _gita() {
     'stat:List changed files and show the last commit'
     'clone:Clone a repository over SSH'
     'list:List repositories on Gitea'
+    'branch:Manage local branches (add/remove/switch/list)'
     'help:Show this help message and exit'
   )
 
@@ -33,6 +34,7 @@ _gita() {
         init)
           _arguments \
             '--code[Open the project in VS Code]' \
+            '--to[Create target]:target:(gitea github both)' \
             '(-h --help)'{-h,--help}'[Show help message and exit]' \
             '1:repository name:'
           ;;
@@ -40,6 +42,13 @@ _gita() {
           _arguments \
             '--to[Push target]:target:(gitea github both)' \
             '(-h --help)'{-h,--help}'[Show help message and exit]'
+          ;;
+        branch)
+          _arguments \
+            '1:action:(add remove switch list)' \
+            '--remove[Remove the named branch]' \
+            '(-h --help)'{-h,--help}'[Show help message and exit]' \
+            '2:branch name:'
           ;;
         commit|clone)
           _arguments '(-h --help)'{-h,--help}'[Show help message and exit]' '1:argument:'

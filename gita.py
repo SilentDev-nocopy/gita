@@ -562,7 +562,7 @@ def ensure_origin(config: dict[str, str], repo: str, *, url: str | None = None) 
 # Branch helpers
 # ---------------------------------------------------------------------------
 
-BRANCH_ACTIONS = ("add", "remove", "switch")
+BRANCH_ACTIONS = ("add", "remove", "switch", "list")
 
 
 def list_local_branches() -> list[str]:
@@ -615,13 +615,23 @@ def choose_branch_action(args: argparse.Namespace) -> str:
     info("  1) add")
     info("  2) remove")
     info("  3) switch")
+    info("  4) list")
     try:
         value = input("Choice: ").strip().lower()
     except EOFError:
         raise GitaError("Branch action selection was interrupted.") from None
-    choices = {"1": "add", "2": "remove", "3": "switch", "add": "add", "remove": "remove", "switch": "switch"}
+    choices = {
+        "1": "add",
+        "2": "remove",
+        "3": "switch",
+        "4": "list",
+        "add": "add",
+        "remove": "remove",
+        "switch": "switch",
+        "list": "list",
+    }
     if value not in choices:
-        raise GitaError("Invalid choice. Enter 1, 2 or 3 (add/remove/switch).")
+        raise GitaError("Invalid choice. Enter 1, 2, 3 or 4 (add/remove/switch/list).")
     return choices[value]
 
 
@@ -1170,6 +1180,19 @@ def cmd_branch(args: argparse.Namespace, config_path: Path | None = None) -> Non
     config = load_config(config_path)
     require_repo()
     action = choose_branch_action(args)
+
+    if action == "list":
+        branches = list_local_branches()
+        if not branches:
+            info("No local branches found.")
+            return
+        current = current_branch_name(allow_detached=True)
+        for name in branches:
+            marker = "*" if name == current else " "
+            suffix = " (current)" if name == current else ""
+            info(f"{marker} {name}{suffix}")
+        return
+
     name = resolve_branch_name(args, action)
 
     if action == "add":
@@ -1360,12 +1383,12 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser("list", help="List repositories on Gitea")
 
     branch_parser = subparsers.add_parser(
-        "branch", help="Manage local branches (add/remove/switch)"
+        "branch", help="Manage local branches (add/remove/switch/list)"
     )
     branch_parser.add_argument(
         "action",
         nargs="?",
-        help="Action: add, remove, or switch (or a branch name when used with --remove)",
+        help="Action: add, remove, switch or list (or a branch name when used with --remove)",
     )
     branch_parser.add_argument("name", nargs="?", help="Branch name")
     branch_parser.add_argument(

@@ -551,6 +551,19 @@ def ssh_remote(config: dict[str, str], repo: str) -> str:
     return f"{config['ssh_host']}:{config['owner']}/{repo}.git"
 
 
+def gitea_push_url(config: dict[str, str], primary: str) -> str:
+    """Return the Gitea push URL for the current repository.
+
+    ``origin`` normally points at Gitea (repositories made by ``gita init`` or
+    ``gita clone``). When it points elsewhere, for example at the GitHub
+    archive, the Gitea remote is derived from the configured SSH host and owner
+    instead of reusing the origin URL.
+    """
+    if "github.com" not in primary.lower():
+        return primary
+    return ssh_remote(config, repo_name_from_url(primary))
+
+
 def ensure_origin(config: dict[str, str], repo: str, *, url: str | None = None) -> None:
     url = url or ssh_remote(config, repo)
     current = git(["remote", "get-url", "origin"], check=False)
@@ -689,6 +702,11 @@ def collect_remote_push_urls(config: dict[str, str] | None = None) -> list[tuple
 
     primary_label = "GitHub" if "github.com" in primary_url.lower() else "Gitea/origin"
     urls.append((primary_label, primary_url))
+    if "github.com" in primary_url.lower() and config.get("ssh_host") and config.get("owner"):
+        try:
+            urls.append(("Gitea", ssh_remote(config, repo_name_from_url(primary_url))))
+        except GitaError:
+            pass
 
     archive = configured_push_url(primary_url)
     github_user = config.get("github_user")
@@ -1122,7 +1140,7 @@ def cmd_push(args: argparse.Namespace, config_path: Path | None = None) -> None:
 
     destinations: list[tuple[str, str]] = []
     if target in ("gitea", "both"):
-        destinations.append(("Gitea", primary))
+        destinations.append(("Gitea", gitea_push_url(config, primary)))
     if target in ("github", "both") and archive:
         destinations.append(("GitHub", archive))
 

@@ -62,7 +62,9 @@ selected.
 | `gita branch [add\|remove\|switch\|list] [NAME]` | Manage local branches: add, remove, switch, or list selectable local branches |
 | `gita help` | Show the same help text as `gita --help` |
 
-Repositories are set up with Gitea as the `origin` SSH URL. `gita push` asks
+Repositories are set up with Gitea as the `origin` SSH URL. If `origin` points
+somewhere else (for example a repository cloned from GitHub), the Gitea
+destination is derived from the configured SSH host and owner. `gita push` asks
 where to push on every run: Gitea only, GitHub only (archive) or both. Use
 `--to gitea`, `--to github` or `--to both` to skip the question (useful in
 scripts). The GitHub archive URL is derived from the optional GitHub username

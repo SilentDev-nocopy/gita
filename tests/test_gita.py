@@ -460,6 +460,42 @@ class PushTests(GitaTestCase):
         self.assertIn(["push", self.PRIMARY, "main"], calls)
         self.assertNotIn(["push", self.ARCHIVE, "main"], calls)
 
+    def test_push_gitea_uses_configured_host_when_origin_is_github(self) -> None:
+        self.write_config()
+        github_origin = "https://github.com/SilentDev/Repo.git"
+        fake, calls = make_git(
+            remote_url=github_origin, staged=False, upstream=True
+        )
+        with patch.object(gita, "git", side_effect=fake), patch(
+            "builtins.input", side_effect=self.push_inputs()
+        ):
+            code, _, err = self.run_cli(["push", "--to", "gitea"])
+        self.assertEqual(code, 0, err)
+        self.assertIn(["push", self.PRIMARY, "main"], calls)
+        self.assertNotIn(["push", github_origin, "main"], calls)
+
+    def test_push_both_from_github_origin_targets_both_hosts(self) -> None:
+        self.write_config(github_user="SilentDev")
+        github_origin = "https://github.com/SilentDev/Repo.git"
+        fake, calls = make_git(
+            remote_url=github_origin, staged=False, upstream=True
+        )
+        with patch.object(gita, "git", side_effect=fake), patch(
+            "builtins.input", side_effect=self.push_inputs()
+        ):
+            code, _, err = self.run_cli(["push", "--to", "both"])
+        self.assertEqual(code, 0, err)
+        self.assertIn(["push", self.PRIMARY, "main"], calls)
+        self.assertIn(["push", self.ARCHIVE, "main"], calls)
+        self.assertNotIn(["push", github_origin, "main"], calls)
+
+    def test_remote_push_urls_include_gitea_when_origin_is_github(self) -> None:
+        self.write_config()
+        fake, _ = make_git(remote_url="https://github.com/SilentDev/Repo.git")
+        with patch.object(gita, "git", side_effect=fake):
+            urls = gita.collect_remote_push_urls(self.config)
+        self.assertIn(("Gitea", self.PRIMARY), urls)
+
     def test_push_github_only_via_flag(self) -> None:
         self.write_config()
         fake, calls = self.fake_both(staged=False, upstream=True)

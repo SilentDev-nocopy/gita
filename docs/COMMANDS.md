@@ -128,8 +128,11 @@ Notes:
 - Gitea delete uses the configured Gitea owner/token.
 - GitHub delete uses the configured GitHub username/token and calls the GitHub
   API. The configured GitHub username must match the repo owner.
-- A GitHub token needs permission to delete repos (classic PAT: `delete_repo`;
-  fine-grained PAT: Administration read/write for the repo).
+- GitHub token permissions for delete:
+  - Classic PAT: `delete_repo` scope (and the token must belong to/be allowed for that owner)
+  - Fine-grained PAT: repository access to that repo + **Administration: Read and write** (Metadata Read is required by GitHub)
+- If the repo owner/name is wrong or a fine-grained token cannot see the repo,
+  GitHub may return `404`.
 
 ## `gita git-delete`
 

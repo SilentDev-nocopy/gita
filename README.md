@@ -63,6 +63,25 @@ Notes:
   saved GitHub token.
 - Config path can be overridden with `GITA_CONFIG=/path/to/config.json`.
 
+### Token permissions
+
+**Gitea token** (Gitea → *Settings → Applications → Generate Token*): needs
+permission to read the user and to list/create/delete repositories used by gita.
+
+**GitHub token** (GitHub → *Settings → Developer settings → Personal access tokens*):
+- Gita uses the GitHub token only for GitHub API actions (`init` repo
+  create/check, `delete` repo delete). Git push/pull/clone over SSH uses your
+  SSH key, not this token.
+- Recommended (Classic PAT):
+  - `public_repo` — needed for `gita init` when creating public GitHub repos
+  - `delete_repo` — needed for `gita delete` on GitHub
+  - Use `repo` instead of `public_repo` only if you also need private repo access
+- Fine-grained PAT (alternative): give the token access to the target repo(s)
+  and set repository permissions **Administration: Read and write** (and
+  **Metadata: Read**). If the token cannot see the repo, GitHub may return 404.
+
+See [docs/CONFIG.md](docs/CONFIG.md) for details and troubleshooting.
+
 ## Commands
 
 | Command | What it does |

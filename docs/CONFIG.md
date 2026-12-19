@@ -11,26 +11,84 @@ Typical keys:
   "url": "http://gitea.example.com:3000",
   "owner": "YourGiteaUser",
   "ssh_host": "gitea",
-  "token": "...",
+  "token": "...gitea token...",
   "github_user": "YourGitHubUser",
-  "github_token": "..."
+  "github_token": "...github token..."
 }
 ```
 
 - `url`, `owner`, `ssh_host`, `token` are required for normal Gitea operations.
-- `github_user` / `github_token` are optional but needed for GitHub-specific
-  features (e.g. creating/deleting GitHub repos via API).
+- `github_user` is used to derive GitHub SSH URLs (`git@github.com:<user>/<repo>.git`).
+- `github_token` is optional but required for GitHub API operations done by gita.
 - File is written with owner-only permissions (`0600`).
 
-## GitHub notes
+## Gitea token
 
-- SSH push URL format used by gita: `git@github.com:<github_user>/<repo>.git`.
-- Git push over SSH uses your SSH key setup; it does not use the GitHub API
-  token.
-- GitHub API operations (repo create/delete checks) use `github_token`.
-- For delete with a fine-grained token, ensure the token can access the repo and
-  has Administration read/write permission. A token that cannot see the repo may
-  produce a 404.
+Create in Gitea: **Settings → Applications → Generate Token**.
+
+The token must be able to:
+- read the current user (connection check during `gita setup`)
+- list/create repositories as needed by `gita init` / `gita list`
+
+If Gitea returns 401/403, the token is invalid, expired, or missing permissions.
+
+## GitHub token permissions
+
+Gita uses the GitHub API token **only** for API operations:
+- `gita init` when target includes GitHub: check/create repository
+- `gita delete` when target includes GitHub: delete repository
+
+Gita does **not** use the GitHub API token for:
+- `git push` / `git pull` / `git clone` over SSH (those use your SSH key)
+- deriving the GitHub SSH push URL (uses `github_user`)
+
+### Recommended: Classic Personal Access Token
+
+Create at: GitHub → **Settings → Developer settings → Personal access tokens → Tokens (classic)**.
+
+Scopes needed for full gita GitHub support:
+- `public_repo` — access public repositories (gita creates public repos with `gita init`)
+- `delete_repo` — delete repositories (required for `gita delete` on GitHub)
+
+Notes:
+- `delete_repo` is a separate scope; without it, GitHub delete will fail.
+- If you want gita to work with private repos in the future, use `repo` instead of `public_repo`.
+- Minimum by feature:
+  - init/create public GitHub repo only: `public_repo`
+  - delete GitHub repo only: `delete_repo` (+ token must have access to that repo)
+  - both: `public_repo` + `delete_repo`
+
+### Fine-grained Personal Access Token
+
+Create at: GitHub → **Settings → Developer settings → Personal access tokens → Fine-grained tokens**.
+
+Use this only if you prefer fine-grained tokens; make sure it actually covers the target repo/account.
+
+Required settings:
+- **Resource owner**: your GitHub user
+- **Repository access**: select the repository/repositories you want gita to manage (or all repositories).  
+  For delete, the token must have access to that specific repo; otherwise GitHub may return 404.
+- **Repository permissions**:
+  - **Administration: Read and write** — required for deleting repositories
+  - **Metadata: Read** — required by GitHub
+
+For repository creation (`gita init` on GitHub), the fine-grained token must also be allowed to create repositories for the account. If creation fails with 403/404/422, prefer a classic PAT with the scopes above.
+
+## Common GitHub delete 404
+
+`gita delete` calls:
+`DELETE https://api.github.com/repos/<github_user>/<repo>`
+
+A 404 usually means one of:
+- the configured `github_user` is wrong (does not match the repo owner)
+- the repo name is wrong / repo does not exist
+- the token does not have access to that repo (common with fine-grained tokens)
+
+Check config:
+
+```bash
+python3 -c "import json,os,pathlib; p=pathlib.Path(os.environ.get('GITA_CONFIG','~/.config/gita/config.json')).expanduser(); c=json.load(open(p)); print('github_user=',c.get('github_user')); print('github_token_saved=', bool(c.get('github_token')))"
+```
 
 ## Per-repo push lock
 

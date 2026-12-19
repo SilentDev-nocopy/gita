@@ -813,7 +813,7 @@ class GitignoreTests(GitaTestCase):
         self.assertIn("*.py[cod]", gi)
         self.assertTrue(any(c[:2] == ["rm", "--cached"] and "__pycache__/gita.cpython-315.pyc" in c for c in calls))
         self.assertFalse(any(c[:2] == ["rm", "--cached"] and "main.py" in c for c in calls))
-        self.assertIn("Updated .gitignore", out)
+        self.assertNotIn("Updated .gitignore", out)
 
     def test_push_does_not_duplicate_gitignore_rules(self) -> None:
         self.write_config(github_user="SilentDev")

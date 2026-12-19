@@ -1287,10 +1287,8 @@ def cmd_push(args: argparse.Namespace, config_path: Path | None = None) -> None:
         raise GitaError("Cannot push from a detached HEAD.")
 
     root = repo_root()
-    added_patterns = ensure_auto_gitignore(root)
+    ensure_auto_gitignore(root)
     removed_paths = untrack_auto_ignored(root)
-    if added_patterns:
-        success("Updated .gitignore with default ignore rules.")
     if removed_paths:
         warn(
             "Untracked ignored files: "

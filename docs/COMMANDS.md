@@ -1,0 +1,177 @@
+# Command reference
+
+This page describes the actual behavior of `gita` commands.
+
+## Global notes
+
+- Run `gita --help` or `gita help [command]` for built-in help.
+- `GITA_CONFIG` overrides the config file path (default: `~/.config/gita/config.json`).
+- Many commands require a configured Gitea setup (`gita setup`).
+- Destructive commands ask for confirmation.
+
+## `gita setup [--github]`
+
+Configures Gita.
+
+```bash
+gita setup
+gita setup --github
+```
+
+- Without `--github`: prompts for Gitea URL, owner, SSH host alias, Gitea token;
+  verifies the Gitea connection; then optionally asks for GitHub username/token.
+- With `--github`: only updates GitHub username/token (keeps Gitea config).
+- Token input is hidden. Empty token input keeps the current token; `clear`
+  removes the saved GitHub token.
+
+## `gita init [NAME] [--to gitea|github|both] [--code]`
+
+Creates a new project repo and initializes local Git.
+
+```bash
+gita init
+gita init myrepo
+gita init myrepo --to both --code
+```
+
+- Must be run in a directory that is **not** inside an existing Git repository.
+- Default repo name is the current directory name.
+- Creates the remote repo via API (Gitea and/or GitHub), then runs
+  `git init -b main` and sets `origin`.
+- `--to` skips the interactive target prompt.
+- `--code` opens the directory in VS Code after setup (if `code` is available).
+
+## `gita push [--to gitea|github|both]`
+
+Commits local work (when on the selected branch) and pushes.
+
+```bash
+gita push
+gita push --to gitea
+```
+
+- Requires a Git repo with an `origin` remote.
+- If a push lock is set (`gita flag`), only the allowed target is offered and
+  conflicting `--to` values are rejected.
+- Ensures `.gitignore` contains common junk/cache patterns (from
+  `ignore_patterns.txt`) and untracks matching already-tracked files.
+- Stages changes (`git add -A`) and asks for a commit message when there are
+  staged changes.
+- Pushes the selected local branch to the selected target(s).
+- GitHub target needs a configured GitHub account/token context as applicable;
+  if GitHub is selected but not configured, gita shows a clear error/hint.
+
+## `gita commit "MESSAGE"`
+
+Stages and commits without pushing.
+
+```bash
+gita commit "Fix login bug"
+```
+
+## `gita pull`
+
+Pulls from `origin`.
+
+```bash
+gita pull
+```
+
+## `gita stat`
+
+Shows changed files and the last commit.
+
+```bash
+gita stat
+```
+
+- Lists changed file names (from `git status --porcelain`).
+- Shows last commit summary/date when available.
+- Shows last gita push info when recorded.
+
+## `gita clone <name-or-url>`
+
+Clones a repository.
+
+```bash
+gita clone myrepo
+gita clone https://github.com/user/repo.git
+gita clone git@github.com:user/repo.git
+```
+
+- Name form uses configured Gitea SSH host/owner (`ssh_host:owner/name.git`).
+- Full git URL form is passed to `git clone` as-is.
+
+## `gita list`
+
+Lists repositories owned by the configured Gitea owner.
+
+```bash
+gita list
+```
+
+## `gita delete [name]`
+
+Deletes a **remote** repository (does not delete local files).
+
+```bash
+gita delete
+gita delete myrepo
+```
+
+Flow:
+1. Choose target: Gitea / GitHub / Both (no default on Enter).
+2. Enter/confirm repository name.
+3. Confirm by typing `yes` (`no` or anything else cancels).
+
+Notes:
+- Gitea delete uses the configured Gitea owner/token.
+- GitHub delete uses the configured GitHub username/token and calls the GitHub
+  API. The configured GitHub username must match the repo owner.
+- A GitHub token needs permission to delete repos (classic PAT: `delete_repo`;
+  fine-grained PAT: Administration read/write for the repo).
+
+## `gita git-delete`
+
+Deletes the local `.git` directory only.
+
+```bash
+gita git-delete
+```
+
+- Run inside a Git repository.
+- Asks for explicit `yes/no` confirmation.
+- On success, the project remains on disk but is no longer a Git repository.
+- Does **not** delete remote repositories (use `gita delete` for that).
+
+## `gita branch [add|remove|switch|list] [NAME]`
+
+Manages local branches.
+
+```bash
+gita branch list
+gita branch add feature-x
+gita branch switch feature-x
+gita branch remove feature-x
+```
+
+- `add`: creates local branch (does not switch).
+- `switch`: switches to an existing local branch.
+- `remove`: deletes local branch and also attempts to delete it from configured
+  remotes; asks for confirmation. `main` cannot be removed.
+- Interactive mode is available when action/name are omitted.
+
+## `gita flag [show|set|clear] [onlygitea|onlygithub|both]`
+
+Sets a per-repo push restriction (safety lock).
+
+```bash
+gita flag show
+gita flag set onlygitea
+gita flag set onlygithub
+gita flag clear
+```
+
+- Stored in local git config (`gita.pushTarget`).
+- `onlygitea` / `onlygithub` restrict push to that target.
+- `clear`/`both` removes the restriction (default behavior).

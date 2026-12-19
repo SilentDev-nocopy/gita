@@ -1,18 +1,205 @@
 # Default junk patterns auto-managed by gita on push.
 # One pattern per line. Lines starting with # and blank lines are ignored.
+# Intentionally conservative: cache/temp files only, no build output dirs
+# (like build/dist/target/bin/obj/vendor/lib/result) and no intentional binaries.
 
-# Python
+# OS / editor junk
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*~
+*.tmp
+*.bak
+
+# Python cache
 __pycache__/
 *.py[cod]
 *$py.class
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.tox/
+.nox/
+.hypothesis/
+.ipynb_checkpoints/
+.pytype/
+.pyre/
+.coverage
+.coverage.*
+.eggs/
 *.egg-info/
-build/
-dist/
-.venv/
-venv/
+pip-wheel-metadata/
 
-# OS
-.DS_Store
+# JavaScript / TypeScript cache
+.npm/
+.pnpm-store/
+.yarn/cache/
+.yarn/unplugged/
+.yarn/build-state.yml
+.yarn/install-state.gz
+.pnp.*
+.eslintcache
+.stylelintcache
+.parcel-cache/
+.turbo/
+*.tsbuildinfo
+.tscache/
+
+# Java / Kotlin / Gradle cache
+.gradle/
+.gradletasks.cache
+.kotlin/
+.kotlinc/
+hs_err_pid*
+replay_pid*
+
+# Scala
+.scala-build/
+.metals/
+.bloop/
+.bsp/
+
+# Groovy
+.groovy/
+
+# Clojure
+.cpcache/
+.nrepl-port
+.lein-repl-history
+
+# C / C++ compiler cache (precompiled headers only)
+*.gch
+*.pch
+
+# C# / .NET / F# / VB tooling cache
+.vs/
+.ionide/
+*.user
+*.suo
+TestResult*/
+
+# Go
+go.work.sum
+
+# Rust compiler backup
+**/*.rs.bk
+
+# Ruby
+.bundle/
+.ruby-lsp/
+
+# PHP tooling cache
+.phpunit.result.cache
+.php-cs-fixer.cache
+
+# Swift / Xcode user data
+.swiftpm/
+xcuserdata/
+*.xcuserstate
+
+# Dart / Flutter tooling
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+
+# R
+.Rhistory
+.RData
+.Rproj.user/
+
+# Julia
+.julia/
+
+# Lua
+luac.out
+
+# Perl
+*.pm.tdy
+
+# Haskell tooling
+.stack-work/
+
+# Elixir / Erlang
+.elixir_ls/
+.eunit/
+rebar3.crashdump
+
+# OCaml / OPAM local switch
+_opam/
+
+# Nim
+nimcache/
+nimblecache/
+
+# Zig local cache
+.zig-cache/
+zig-cache/
+
+# D
+.dub/
+
+# Crystal
+.crystal/
+
+# Racket
+compiled/
+
+# Common Lisp
+*.fasl
+*.dx64fsl
+
+# Sass / Less / CoffeeScript cache
+.sass-cache/
+.less-cache/
+.coffee-cache/
+
+# Terraform local state cache
+.terraform/
+.terraform.lock.hcl.backup
+
+# Ansible
+*.retry
+
+# Deno / Bun cache
+.deno/
+.bun/
+
+# Frontend framework caches
+.nuxt/
+.svelte-kit/
+.next/
+.angular/
+.expo/
+
+# Godot import cache
+.godot/
+.import/
+
+# LaTeX temp files
+*.aux
+*.fdb_latexmk
+*.fls
+*.synctex.gz
+*.toc
+*.out.ps
+
+# CMake local cache files (not build dirs)
+CMakeFiles/
+CMakeCache.txt
+
+# MATLAB / Octave
+*.asv
+*.m~
+octave-workspace
+
+# PureScript tooling
+.psc-ide-port
+
+# Haxe
+.haxelib/
+
+# Coverage / test tooling (generic)
+.nyc_output/
+.coverage/

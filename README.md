@@ -36,7 +36,7 @@ gita setup
 
 ```bash
 mkdir myproject && cd myproject
-gita init myproject
+gita init
 ```
 
 3. Work normally, then push:

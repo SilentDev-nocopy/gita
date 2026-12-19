@@ -1,0 +1,18 @@
+# Default junk patterns auto-managed by gita on push.
+# One pattern per line. Lines starting with # and blank lines are ignored.
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# OS
+.DS_Store

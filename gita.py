@@ -463,7 +463,8 @@ def require_origin() -> str:
 
 PUSH_TARGETS = ("gitea", "github", "both")
 PUSH_RESTRICTION_KEY = "gita.pushTarget"
-AUTO_GITIGNORE_PATTERNS = [
+IGNORE_PATTERNS_FILE = Path(__file__).resolve().parent / "ignore_patterns.txt"
+DEFAULT_AUTO_GITIGNORE_PATTERNS = [
     "__pycache__/",
     "*.py[cod]",
     "*$py.class",
@@ -478,6 +479,26 @@ AUTO_GITIGNORE_PATTERNS = [
     ".DS_Store",
 ]
 AUTO_GITIGNORE_HEADER = "# gita auto-ignore"
+
+
+def load_auto_gitignore_patterns(path: Path | None = None) -> list[str]:
+    """Load ignore patterns from a file (one per line, # comments allowed)."""
+    path = path or IGNORE_PATTERNS_FILE
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return list(DEFAULT_AUTO_GITIGNORE_PATTERNS)
+
+    patterns: list[str] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        patterns.append(line)
+    return patterns or list(DEFAULT_AUTO_GITIGNORE_PATTERNS)
+
+
+AUTO_GITIGNORE_PATTERNS = load_auto_gitignore_patterns()
 
 
 def repo_root() -> Path:

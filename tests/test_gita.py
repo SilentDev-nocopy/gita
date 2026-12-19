@@ -780,6 +780,21 @@ class BasicCommandTests(GitaTestCase):
         self.assertIn("Git is not installed", err)
 
 
+class GitignorePatternTests(unittest.TestCase):
+    def test_load_patterns_ignores_comments_and_blanks(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "ignore_patterns.txt"
+        path.write_text("# comment\n\n__pycache__/\n*.log\n  # inline? no, treated as comment line\n", encoding="utf-8")
+        self.assertEqual(gita.load_auto_gitignore_patterns(path), ["__pycache__/", "*.log"])
+
+    def test_load_patterns_falls_back_when_missing(self) -> None:
+        missing = Path("/tmp/opencode/definitely-missing-ignore-patterns.txt")
+        patterns = gita.load_auto_gitignore_patterns(missing)
+        self.assertEqual(patterns, gita.DEFAULT_AUTO_GITIGNORE_PATTERNS)
+        self.assertIn("__pycache__/", patterns)
+
+
 class GitignoreTests(GitaTestCase):
     def test_push_creates_gitignore_and_untracks_cached_junk(self) -> None:
         self.write_config(github_user="SilentDev")

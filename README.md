@@ -113,6 +113,17 @@ force colors (also when piping output) or `GITA_COLOR=never` to disable them.
 `NO_COLOR` also disables colors unless `GITA_COLOR` is set explicitly. Success
 messages are green, warnings yellow, errors red and hints dim.
 
+## Automatic .gitignore
+
+On every `gita push`, gita makes sure the repository has a `.gitignore` with
+common junk patterns (Python cache/venv/build files, `.DS_Store`, etc.). The
+pattern list is stored in `ignore_patterns.txt` next to `gita.py` (one pattern
+per line, `#` comments allowed), so it can be extended later for other
+languages. Missing patterns are appended without overwriting existing
+`.gitignore` content. If matching files were already tracked, gita untracks them
+(`git rm --cached`) before staging, so they can be removed from the remote on
+the next push while staying on disk.
+
 ## Tests
 
 ```bash

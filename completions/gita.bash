@@ -42,9 +42,9 @@ _gita_completions() {
             ;;
         flag)
             if [[ "$prev" == "set" ]]; then
-                COMPREPLY=( $(compgen -W "onlygitea onlygithub both gitea github" -- "$cur") )
+                COMPREPLY=( $(compgen -W "onlygitea onlygithub both" -- "$cur") )
             else
-                COMPREPLY=( $(compgen -W "show set clear unset onlygitea onlygithub both gitea github -h --help" -- "$cur") )
+                COMPREPLY=( $(compgen -W "show set clear unset onlygitea onlygithub both -h --help" -- "$cur") )
             fi
             ;;
         commit|pull|stat|clone|list|help)

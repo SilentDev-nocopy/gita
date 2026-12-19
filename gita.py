@@ -1388,9 +1388,7 @@ def cmd_flag(args: argparse.Namespace, config_path: Path | None = None) -> None:
 
     aliases = {
         "onlygitea": "gitea",
-        "gitea": "gitea",
         "onlygithub": "github",
-        "github": "github",
         "both": None,
         "clear": None,
         "none": None,

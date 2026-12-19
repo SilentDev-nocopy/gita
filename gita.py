@@ -309,6 +309,11 @@ class GiteaClient:
             and str(repo.get("owner", {}).get("login", "")).lower() == owner.lower()
         ]
 
+    def delete_repo(self, owner: str, repo: str) -> None:
+        quoted_owner = urllib.parse.quote(owner, safe="")
+        quoted_repo = urllib.parse.quote(repo, safe="")
+        self._request("DELETE", f"/api/v1/repos/{quoted_owner}/{quoted_repo}")
+
 
 class GitHubClient:
     """Minimal GitHub REST API client for repo existence/create checks."""
@@ -414,6 +419,15 @@ class GitHubClient:
             if "422" in str(exc) and self.repo_exists(owner, repo):
                 return None
             raise
+
+    def delete_repo(self, owner: str, repo: str) -> None:
+        if owner.lower() != self.user.lower():
+            raise GitaError(
+                f"GitHub repo deletion is only supported for the configured user ({self.user})."
+            )
+        quoted_owner = urllib.parse.quote(owner, safe="")
+        quoted_repo = urllib.parse.quote(repo, safe="")
+        self._request("DELETE", f"/repos/{quoted_owner}/{quoted_repo}")
 
 
 # ---------------------------------------------------------------------------
@@ -1585,6 +1599,121 @@ def cmd_list(_: argparse.Namespace, config_path: Path | None = None) -> None:
         info(f"  {name:<32} {visibility}")
 
 
+def choose_delete_target() -> str:
+    info("Where should the repository be deleted from?")
+    info("  1) Gitea only")
+    info("  2) GitHub only")
+    info("  3) Both")
+    try:
+        value = input("Choice: ").strip()
+    except EOFError:
+        raise GitaError("Delete target selection was interrupted.") from None
+
+    choices = {"1": "gitea", "2": "github", "3": "both"}
+    if value not in choices:
+        raise GitaError("Invalid choice. Enter 1, 2 or 3.")
+    return choices[value]
+
+
+def confirm_delete(prompt: str) -> bool:
+    try:
+        value = input(f"{prompt} [yes/no]: ").strip().lower()
+    except EOFError:
+        raise GitaError("Delete confirmation was interrupted.") from None
+    if value == "yes":
+        return True
+    if value == "no":
+        return False
+    raise GitaError("Invalid answer. Type yes or no.")
+
+
+def cmd_delete(args: argparse.Namespace, config_path: Path | None = None) -> None:
+    config = load_config(config_path)
+    target = choose_delete_target()
+
+    repo_arg = getattr(args, "repository", None)
+    if repo_arg:
+        repo = validate_repo_name(repo_arg)
+    else:
+        try:
+            value = input("Repository name to delete: ").strip()
+        except EOFError:
+            raise GitaError("Repository name input was interrupted.") from None
+        repo = validate_repo_name(value)
+
+    targets: list[str] = []
+    if target in ("gitea", "both"):
+        targets.append(f"Gitea ({config['owner']}/{repo})")
+    if target in ("github", "both"):
+        github_user = config.get("github_user")
+        github_token = config.get("github_token")
+        if not github_user:
+            raise GitaError(
+                "No GitHub account is configured. Add one with: gita setup --github"
+            )
+        if not github_token:
+            raise GitaError(
+                f"GitHub user '{github_user}' is configured but no GitHub API token is saved. "
+                "Add one with: gita setup --github"
+            )
+        targets.append(f"GitHub ({github_user}/{repo})")
+
+    where = " and ".join(targets)
+    if not confirm_delete(f"Are you sure you want to delete {where}? Type yes or no"):
+        info("Delete cancelled.")
+        return
+
+    failures: list[str] = []
+    deleted: list[str] = []
+
+    if target in ("gitea", "both"):
+        try:
+            client = GiteaClient(config["url"], config["token"])
+            client.delete_repo(config["owner"], repo)
+            success(f"Deleted from Gitea: {config['owner']}/{repo}")
+            deleted.append("Gitea")
+        except GitaError as exc:
+            failures.append(f"Gitea: {exc}")
+
+    if target in ("github", "both"):
+        github_user = config.get("github_user", "")
+        github_token = config.get("github_token", "")
+        try:
+            client = GitHubClient(github_user, github_token)
+            client.delete_repo(github_user, repo)
+            success(f"Deleted from GitHub: {github_user}/{repo}")
+            deleted.append("GitHub")
+        except GitaError as exc:
+            failures.append(f"GitHub: {exc}")
+
+    if failures and deleted:
+        warn("Deleted from: " + ", ".join(deleted))
+    if failures:
+        raise GitaError("Delete failed: " + " | ".join(failures))
+
+
+def cmd_git_delete(args: argparse.Namespace, config_path: Path | None = None) -> None:
+    require_repo()
+    root = repo_root()
+    git_dir = root / ".git"
+    if not git_dir.exists():
+        raise GitaError("No .git directory found in this repository.")
+
+    if not confirm_delete(
+        f"Are you sure you want to delete local git data in {root} (.git)? Type yes or no"
+    ):
+        info("Delete cancelled.")
+        return
+
+    try:
+        shutil.rmtree(git_dir)
+    except OSError as exc:
+        raise GitaError(f"Could not delete .git directory: {exc}") from None
+
+    success(f"Deleted local git data: {git_dir}")
+    info("This project is no longer a Git repository.")
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -1644,6 +1773,20 @@ def build_parser() -> argparse.ArgumentParser:
         "repository", help="Repository name on Gitea, or a full HTTPS/SSH git URL"
     )
     subparsers.add_parser("list", help="List repositories on Gitea")
+    delete_parser = subparsers.add_parser(
+        "delete", help="Delete a repository from Gitea/GitHub (remote only)"
+    )
+    delete_parser.add_argument(
+        "repository", nargs="?", help="Repository name to delete"
+    )
+    git_delete_parser = subparsers.add_parser(
+        "git-delete", help="Delete local .git folder (makes project non-git)"
+    )
+    git_delete_parser.add_argument(
+        "path",
+        nargs="?",
+        help="Unused (for safety). Run inside the repo to delete its .git folder",
+    )
 
     flag_parser = subparsers.add_parser(
         "flag", help="Show or set a per-repo push target restriction"
@@ -1686,6 +1829,8 @@ COMMANDS = {
     "stat": cmd_status,
     "clone": cmd_clone,
     "list": cmd_list,
+    "delete": cmd_delete,
+    "git-delete": cmd_git_delete,
     "branch": cmd_branch,
     "flag": cmd_flag,
 }

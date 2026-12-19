@@ -100,6 +100,23 @@ class FakeResponse:
         return False
 
 
+class DummyResponse:
+    def __init__(self, status: int, payload: object = None) -> None:
+        self.status = status
+        self.payload = payload
+
+    def read(self) -> bytes:
+        if self.payload is None:
+            return b""
+        return json.dumps(self.payload).encode("utf-8")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args) -> bool:
+        return False
+
+
 class GitaTestCase(unittest.TestCase):
     def setUp(self) -> None:
         super().setUp()
@@ -1012,6 +1029,110 @@ class ColorTests(GitaTestCase):
 
         self.assertEqual(code, 1)
         self.assertIn("\033[31mError: The current directory is not a Git repository", err)
+
+
+class DeleteTests(GitaTestCase):
+    def test_delete_gitea_success(self) -> None:
+        self.write_config()
+        requests = []
+
+        def fake_urlopen(request, timeout=15):
+            requests.append((request.method, request.full_url, request.data))
+            return DummyResponse(200, None)
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen), patch(
+            "builtins.input", side_effect=["1", "myrepo", "yes"]
+        ):
+            code, out, err = self.run_cli(["delete"])
+
+        self.assertEqual(code, 0, err)
+        self.assertIn("Deleted from Gitea: SilentDev/myrepo", out)
+        self.assertEqual(requests[0][0], "DELETE")
+        self.assertIn("/api/v1/repos/SilentDev/myrepo", requests[0][1])
+
+    def test_delete_cancelled_on_no(self) -> None:
+        self.write_config()
+        called = []
+
+        def fake_urlopen(request, timeout=15):
+            called.append(request.full_url)
+            return DummyResponse(200, None)
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen), patch(
+            "builtins.input", side_effect=["1", "myrepo", "no"]
+        ):
+            code, out, err = self.run_cli(["delete"])
+
+        self.assertEqual(code, 0, err)
+        self.assertIn("Delete cancelled", out)
+        self.assertEqual(called, [])
+
+    def test_delete_invalid_choice_has_no_default(self) -> None:
+        self.write_config()
+        with patch("builtins.input", side_effect=[""]):
+            code, _, err = self.run_cli(["delete"])
+        self.assertEqual(code, 1)
+        self.assertIn("Invalid choice", err)
+
+    def test_delete_invalid_confirmation_rejected(self) -> None:
+        self.write_config()
+        with patch("urllib.request.urlopen") as fake_urlopen, patch(
+            "builtins.input", side_effect=["1", "myrepo", "y"]
+        ):
+            code, _, err = self.run_cli(["delete"])
+        self.assertEqual(code, 1)
+        self.assertIn("Type yes or no", err)
+        fake_urlopen.assert_not_called()
+
+    def test_delete_github_requires_saved_token(self) -> None:
+        self.write_config(github_user="SilentDev")
+        with patch("builtins.input", side_effect=["2", "myrepo"]):
+            code, _, err = self.run_cli(["delete"])
+        self.assertEqual(code, 1)
+        self.assertIn("no GitHub API token is saved", err)
+
+    def test_delete_github_success(self) -> None:
+        self.write_config(github_user="SilentDev", github_token="ghp_testtoken123456")
+        requests = []
+
+        def fake_urlopen(request, timeout=15):
+            requests.append((request.method, request.full_url))
+            return DummyResponse(204, None)
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen), patch(
+            "builtins.input", side_effect=["2", "myrepo", "yes"]
+        ):
+            code, out, err = self.run_cli(["delete"])
+
+        self.assertEqual(code, 0, err)
+        self.assertIn("Deleted from GitHub: SilentDev/myrepo", out)
+        self.assertEqual(requests[0][0], "DELETE")
+        self.assertIn("https://api.github.com/repos/SilentDev/myrepo", requests[0][1])
+
+    def test_git_delete_removes_local_git_dir(self) -> None:
+        fake, _ = make_git(repo=True)
+        git_dir = self.workdir / ".git"
+        git_dir.mkdir()
+        (git_dir / "config").write_text("x", encoding="utf-8")
+        with patch.object(gita, "git", side_effect=fake), patch(
+            "builtins.input", side_effect=["yes"]
+        ):
+            code, out, err = self.run_cli(["git-delete"])
+        self.assertEqual(code, 0, err)
+        self.assertFalse(git_dir.exists())
+        self.assertIn("Deleted local git data", out)
+
+    def test_git_delete_cancelled(self) -> None:
+        fake, _ = make_git(repo=True)
+        git_dir = self.workdir / ".git"
+        git_dir.mkdir()
+        with patch.object(gita, "git", side_effect=fake), patch(
+            "builtins.input", side_effect=["no"]
+        ):
+            code, out, err = self.run_cli(["git-delete"])
+        self.assertEqual(code, 0, err)
+        self.assertTrue(git_dir.exists())
+        self.assertIn("Delete cancelled", out)
 
 
 class UrlHelperTests(unittest.TestCase):

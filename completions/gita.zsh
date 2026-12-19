@@ -11,6 +11,8 @@ _gita() {
     'stat:List changed files and show the last commit'
     'clone:Clone a repository over SSH'
     'list:List repositories on Gitea'
+    'delete:Delete a repository from Gitea/GitHub (remote only)'
+    'git-delete:Delete local .git folder (makes project non-git)'
     'branch:Manage local branches (add/remove/switch/list)'
     'flag:Show or set a per-repo push target restriction'
     'help:Show this help message and exit'

@@ -59,6 +59,8 @@ selected.
 | `gita stat` | List changed files (one per line) and show the last commit message with its date; `gita status` still works as a hidden alias |
 | `gita clone NAME\|URL` | Clone by repository name (SSH, from config) or by a full HTTPS/SSH git URL |
 | `gita list` | List repositories owned by the configured owner with public/private visibility |
+| `gita delete [name]` | Delete a remote repository from Gitea/GitHub (asks target, name, then yes/no confirmation) |
+| `gita git-delete` | Delete the local `.git` folder (makes the project a normal non-git folder) |
 | `gita branch [add\|remove\|switch\|list] [NAME]` | Manage local branches: add, remove, switch, or list selectable local branches |
 | `gita flag [show\|set\|clear] [onlygitea\|onlygithub\|both]` | Show or set a per-repo push restriction (safety lock) |
 | `gita help` | Show the same help text as `gita --help` |

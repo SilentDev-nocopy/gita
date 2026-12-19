@@ -60,6 +60,7 @@ selected.
 | `gita clone NAME\|URL` | Clone by repository name (SSH, from config) or by a full HTTPS/SSH git URL |
 | `gita list` | List repositories owned by the configured owner with public/private visibility |
 | `gita branch [add\|remove\|switch\|list] [NAME]` | Manage local branches: add, remove, switch, or list selectable local branches |
+| `gita flag [show\|set\|clear] [onlygitea\|onlygithub\|both]` | Show or set a per-repo push restriction (safety lock) |
 | `gita help` | Show the same help text as `gita --help` |
 
 Repositories are set up with Gitea as the `origin` SSH URL. If `origin` points
@@ -75,6 +76,13 @@ is configured, choosing GitHub fails with a hint to run `gita setup --github`,
 and "both"
 falls back to Gitea with the same warning. A failed push to one destination is
 reported but does not prevent the other destination.
+
+To prevent accidental pushes to the wrong remote, you can lock a repository to
+one target with `gita flag set onlygitea` or `gita flag set onlygithub`. When a
+restriction is set, only that option is offered and Enter selects it; trying to
+push to the other target is rejected. There is no restriction by default (both
+are allowed). Use `gita flag show` to see the current setting and
+`gita flag clear` (or `gita flag set both`) to remove it.
 
 Push-to-create is disabled on the server, so `init` creates the repository
 with the Gitea API first and only then configures the SSH remote. An existing

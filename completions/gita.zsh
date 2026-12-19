@@ -12,6 +12,7 @@ _gita() {
     'clone:Clone a repository over SSH'
     'list:List repositories on Gitea'
     'branch:Manage local branches (add/remove/switch/list)'
+    'flag:Show or set a per-repo push target restriction'
     'help:Show this help message and exit'
   )
 
@@ -49,6 +50,12 @@ _gita() {
             '--remove[Remove the named branch]' \
             '(-h --help)'{-h,--help}'[Show help message and exit]' \
             '2:branch name:'
+          ;;
+        flag)
+          _arguments \
+            '1:action:(show set clear unset onlygitea onlygithub both gitea github)' \
+            '2:value:(onlygitea onlygithub both gitea github)' \
+            '(-h --help)'{-h,--help}'[Show help message and exit]'
           ;;
         commit|clone)
           _arguments '(-h --help)'{-h,--help}'[Show help message and exit]' '1:argument:'

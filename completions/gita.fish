@@ -21,6 +21,7 @@ complete -c gita -n '__fish_gita_needs_command' -a stat -d 'List changed files a
 complete -c gita -n '__fish_gita_needs_command' -a clone -d 'Clone a repository over SSH'
 complete -c gita -n '__fish_gita_needs_command' -a list -d 'List repositories on Gitea'
 complete -c gita -n '__fish_gita_needs_command' -a branch -d 'Manage local branches (add/remove/switch/list)'
+complete -c gita -n '__fish_gita_needs_command' -a flag -d 'Show or set a per-repo push target restriction'
 complete -c gita -n '__fish_gita_needs_command' -a help -d 'Show this help message and exit'
 
 complete -c gita -n '__fish_gita_using_command setup' -l github -d 'Add or update the optional GitHub username'
@@ -33,6 +34,8 @@ complete -c gita -n '__fish_gita_using_command push' -s h -l help -d 'Show help 
 complete -c gita -n '__fish_gita_using_command branch' -a 'add remove switch list' -d 'Branch action'
 complete -c gita -n '__fish_gita_using_command branch' -l remove -d 'Remove the named branch'
 complete -c gita -n '__fish_gita_using_command branch' -s h -l help -d 'Show help message and exit'
+complete -c gita -n '__fish_gita_using_command flag' -a 'show set clear unset onlygitea onlygithub both gitea github' -d 'Flag action or value'
+complete -c gita -n '__fish_gita_using_command flag' -s h -l help -d 'Show help message and exit'
 complete -c gita -n '__fish_gita_using_command commit' -s h -l help -d 'Show help message and exit'
 complete -c gita -n '__fish_gita_using_command pull' -s h -l help -d 'Show help message and exit'
 complete -c gita -n '__fish_gita_using_command stat' -s h -l help -d 'Show help message and exit'

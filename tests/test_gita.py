@@ -34,6 +34,7 @@ def make_git(
     last_commit: tuple[str, str] | None = None,
     branches: list[str] | None = None,
     current_branch: str = "main",
+    tracked_files: list[str] | None = None,
 ):
     calls: list[list[str]] = []
     local_branches = list(branches) if branches is not None else ["main"]
@@ -44,6 +45,8 @@ def make_git(
             return completed(args, 0 if repo else 128, "true\n" if repo else "")
         if args[:2] == ["rev-parse", "--show-toplevel"]:
             return completed(args, 0, f"{root or Path.cwd()}\n")
+        if args[:2] == ["ls-files", "-z"]:
+            return completed(args, 0, "\0".join(tracked_files or []))
         if args[:2] == ["remote", "get-url"]:
             if remote_url is None:
                 return completed(args, 2, "", "no such remote\n")
@@ -554,6 +557,85 @@ class PushTests(GitaTestCase):
         self.assertFalse(any(c and c[0] == "commit" for c in calls))
         self.assertFalse(any(c and c[0] == "push" for c in calls))
 
+    def test_flag_set_show_and_clear(self) -> None:
+        self.write_config()
+        fake, calls = make_git(remote_url="gitea:SilentDev/Repo.git")
+
+        def fake_side(args, check: bool = True, cwd=None):
+            if args[:4] == ["config", "--local", "--get", "gita.pushTarget"]:
+                for call in reversed(calls):
+                    if call[:3] == ["config", "--local", "gita.pushTarget"] and len(call) == 4:
+                        return completed(args, 0, call[3] + "\n")
+                    if call[:4] == ["config", "--local", "--unset-all", "gita.pushTarget"]:
+                        return completed(args, 1, "")
+                return completed(args, 1, "")
+            return fake(args, check=check, cwd=cwd)
+
+        with patch.object(gita, "git", side_effect=fake_side):
+            code, out, err = self.run_cli(["flag", "set", "onlygitea"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("restricted to Gitea only", out)
+
+            code, out, err = self.run_cli(["flag", "show"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("Gitea only", out)
+
+            code, out, err = self.run_cli(["flag", "clear"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("cleared", out.lower())
+
+            code, out, err = self.run_cli(["flag", "show"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("no restriction", out.lower())
+
+    def test_push_onlygitea_restricts_menu_and_default(self) -> None:
+        self.write_config(github_user="SilentDev")
+        fake, calls = make_git(remote_url="gitea:SilentDev/Repo.git", staged=False, upstream=True)
+
+        def fake_side(args, check: bool = True, cwd=None):
+            if args[:4] == ["config", "--local", "--get", "gita.pushTarget"]:
+                return completed(args, 0, "gitea\n")
+            return fake(args, check=check, cwd=cwd)
+
+        with patch.object(gita, "git", side_effect=fake_side), patch("builtins.input", side_effect=self.push_inputs("")):
+            code, out, err = self.run_cli(["push"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("restricted: Gitea only", out)
+        self.assertNotIn("2) GitHub only", out)
+        self.assertIn(["push", "gitea:SilentDev/Repo.git", "main"], calls)
+        self.assertFalse(any(c[:2] == ["push", "git@github.com:SilentDev/Repo.git"] for c in calls))
+
+    def test_push_onlygitea_rejects_github_target(self) -> None:
+        self.write_config(github_user="SilentDev")
+        fake, calls = make_git(remote_url="gitea:SilentDev/Repo.git", staged=True, upstream=True)
+
+        def fake_side(args, check: bool = True, cwd=None):
+            if args[:4] == ["config", "--local", "--get", "gita.pushTarget"]:
+                return completed(args, 0, "gitea\n")
+            return fake(args, check=check, cwd=cwd)
+
+        with patch.object(gita, "git", side_effect=fake_side):
+            code, _, err = self.run_cli(["push", "--to", "github"])
+        self.assertEqual(code, 1)
+        self.assertIn("restricted to Gitea only", err)
+        self.assertFalse(any(c and c[0] == "push" for c in calls))
+        self.assertFalse(any(c and c[0] == "commit" for c in calls))
+
+    def test_push_onlygithub_rejects_both_target(self) -> None:
+        self.write_config(github_user="SilentDev")
+        fake, calls = make_git(remote_url="gitea:SilentDev/Repo.git", staged=True, upstream=True)
+
+        def fake_side(args, check: bool = True, cwd=None):
+            if args[:4] == ["config", "--local", "--get", "gita.pushTarget"]:
+                return completed(args, 0, "github\n")
+            return fake(args, check=check, cwd=cwd)
+
+        with patch.object(gita, "git", side_effect=fake_side):
+            code, _, err = self.run_cli(["push", "--to", "both"])
+        self.assertEqual(code, 1)
+        self.assertIn("restricted to GitHub only", err)
+        self.assertFalse(any(c and c[0] == "push" for c in calls))
+
     def test_push_both_without_account_warns_and_uses_gitea(self) -> None:
         self.write_config()
         fake, calls = make_git(remote_url=self.PRIMARY, staged=False, upstream=True)
@@ -696,6 +778,42 @@ class BasicCommandTests(GitaTestCase):
             code, _, err = self.run_cli(["stat"])
         self.assertEqual(code, 1)
         self.assertIn("Git is not installed", err)
+
+
+class GitignoreTests(GitaTestCase):
+    def test_push_creates_gitignore_and_untracks_cached_junk(self) -> None:
+        self.write_config(github_user="SilentDev")
+        fake, calls = make_git(
+            remote_url="gitea:SilentDev/Repo.git",
+            staged=False,
+            upstream=True,
+            tracked_files=["__pycache__/gita.cpython-315.pyc", "main.py"],
+        )
+        with patch.object(gita, "git", side_effect=fake), patch("builtins.input", side_effect=[""]):
+            code, out, err = self.run_cli(["push", "--to", "gitea"])
+
+        self.assertEqual(code, 0, err)
+        gi = (self.workdir / ".gitignore").read_text(encoding="utf-8")
+        self.assertIn("__pycache__/", gi)
+        self.assertIn("*.py[cod]", gi)
+        self.assertTrue(any(c[:2] == ["rm", "--cached"] and "__pycache__/gita.cpython-315.pyc" in c for c in calls))
+        self.assertFalse(any(c[:2] == ["rm", "--cached"] and "main.py" in c for c in calls))
+        self.assertIn("Updated .gitignore", out)
+
+    def test_push_does_not_duplicate_gitignore_rules(self) -> None:
+        self.write_config(github_user="SilentDev")
+        (self.workdir / ".gitignore").write_text(
+            "# gita auto-ignore\n" + "\n".join(gita.AUTO_GITIGNORE_PATTERNS) + "\n",
+            encoding="utf-8",
+        )
+        fake, calls = make_git(remote_url="gitea:SilentDev/Repo.git", staged=False, upstream=True)
+        with patch.object(gita, "git", side_effect=fake), patch("builtins.input", side_effect=[""]):
+            code, out, err = self.run_cli(["push", "--to", "gitea"])
+
+        self.assertEqual(code, 0, err)
+        gi = (self.workdir / ".gitignore").read_text(encoding="utf-8")
+        self.assertEqual(gi.count("__pycache__/"), 1)
+        self.assertNotIn("Updated .gitignore", out)
 
 
 class CloneAndListTests(GitaTestCase):

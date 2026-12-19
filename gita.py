@@ -8,6 +8,7 @@ API behind the scenes. All user-facing messages are in English.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import getpass
 import json
 import os
@@ -461,6 +462,84 @@ def require_origin() -> str:
 
 
 PUSH_TARGETS = ("gitea", "github", "both")
+PUSH_RESTRICTION_KEY = "gita.pushTarget"
+AUTO_GITIGNORE_PATTERNS = [
+    "__pycache__/",
+    "*.py[cod]",
+    "*$py.class",
+    ".pytest_cache/",
+    ".mypy_cache/",
+    ".ruff_cache/",
+    "*.egg-info/",
+    "build/",
+    "dist/",
+    ".venv/",
+    "venv/",
+    ".DS_Store",
+]
+AUTO_GITIGNORE_HEADER = "# gita auto-ignore"
+
+
+def repo_root() -> Path:
+    result = git(["rev-parse", "--show-toplevel"], check=False)
+    if result.returncode != 0:
+        return Path.cwd()
+    root = (result.stdout or "").strip()
+    return Path(root) if root else Path.cwd()
+
+
+def ensure_auto_gitignore(root: Path | None = None) -> list[str]:
+    """Ensure common junk patterns exist in .gitignore (append-only)."""
+    root = root or repo_root()
+    path = root / ".gitignore"
+    try:
+        existing = path.read_text(encoding="utf-8") if path.exists() else ""
+    except OSError:
+        return []
+
+    lines = existing.splitlines()
+    present = {line.strip() for line in lines if line.strip()}
+    missing = [p for p in AUTO_GITIGNORE_PATTERNS if p not in present]
+    if not missing:
+        return []
+
+    new_content = existing
+    if new_content and not new_content.endswith("\n"):
+        new_content += "\n"
+    if AUTO_GITIGNORE_HEADER not in present:
+        if new_content:
+            new_content += "\n"
+        new_content += AUTO_GITIGNORE_HEADER + "\n"
+    new_content += "\n".join(missing) + "\n"
+    path.write_text(new_content, encoding="utf-8")
+    return missing
+
+
+def _matches_auto_pattern(path: str, pattern: str) -> bool:
+    normalized = path.replace("\\", "/")
+    if pattern.endswith("/"):
+        name = pattern.rstrip("/")
+        parts = normalized.split("/")
+        return any(fnmatch.fnmatch(part, name) for part in parts[:-1]) or fnmatch.fnmatch(
+            parts[-1], name
+        )
+    return fnmatch.fnmatch(normalized, pattern) or fnmatch.fnmatch(Path(normalized).name, pattern)
+
+
+def untrack_auto_ignored(root: Path | None = None) -> list[str]:
+    """Untrack files that are already tracked but match auto-ignore patterns."""
+    root = root or repo_root()
+    result = git(["ls-files", "-z"], check=False, cwd=root)
+    if result.returncode != 0:
+        return []
+    tracked = [p for p in (result.stdout or "").split("\0") if p]
+    to_untrack = [
+        p for p in tracked if any(_matches_auto_pattern(p, pat) for pat in AUTO_GITIGNORE_PATTERNS)
+    ]
+    if not to_untrack:
+        return []
+    git(["rm", "--cached", "--ignore-unmatch", "--", *to_untrack], check=False, cwd=root)
+    return to_untrack
 
 
 def repo_name_from_url(url: str) -> str:
@@ -501,11 +580,58 @@ def configured_push_url(primary: str) -> str | None:
     return next((url for url in configured if url != primary), None)
 
 
-def choose_push_target(args: argparse.Namespace) -> str:
+def push_restriction_label(value: str | None) -> str:
+    if value == "gitea":
+        return "Gitea only"
+    if value == "github":
+        return "GitHub only"
+    return "no restriction (both allowed)"
+
+
+def get_push_restriction() -> str | None:
+    result = git(["config", "--local", "--get", PUSH_RESTRICTION_KEY], check=False)
+    if result.returncode != 0:
+        return None
+    value = (result.stdout or "").strip().lower()
+    return value if value in ("gitea", "github") else None
+
+
+def set_push_restriction(value: str | None) -> None:
+    if value is None:
+        git(["config", "--local", "--unset-all", PUSH_RESTRICTION_KEY], check=False)
+        return
+    git(["config", "--local", PUSH_RESTRICTION_KEY, value])
+
+
+def choose_push_target(args: argparse.Namespace, restriction: str | None = None) -> str:
     """Ask where to push, unless --to was provided for non-interactive use."""
     selected = getattr(args, "to", None)
     if selected:
         return selected
+
+    if restriction == "gitea":
+        info("Where should the push go? (restricted: Gitea only)")
+        info("  1) Gitea only")
+        try:
+            value = input("Choice [1]: ").strip()
+        except EOFError:
+            raise GitaError("Push target selection was interrupted.") from None
+        choices = {"": "gitea", "1": "gitea"}
+        if value not in choices:
+            raise GitaError("Invalid choice. Enter 1 (this repository is restricted to Gitea).")
+        return choices[value]
+
+    if restriction == "github":
+        info("Where should the push go? (restricted: GitHub only)")
+        info("  1) GitHub only (archive)")
+        try:
+            value = input("Choice [1]: ").strip()
+        except EOFError:
+            raise GitaError("Push target selection was interrupted.") from None
+        choices = {"": "github", "1": "github"}
+        if value not in choices:
+            raise GitaError("Invalid choice. Enter 1 (this repository is restricted to GitHub).")
+        return choices[value]
 
     info("Where should the push go?")
     info("  1) Gitea only")
@@ -1091,8 +1217,32 @@ def cmd_push(args: argparse.Namespace, config_path: Path | None = None) -> None:
     require_repo()
     config = load_config(config_path)
     primary = require_origin()
+    restriction = get_push_restriction()
+    selected_target = getattr(args, "to", None)
+    if restriction == "gitea" and selected_target in ("github", "both"):
+        raise GitaError(
+            "This repository is restricted to Gitea only. "
+            "Run 'gita flag clear' to remove the restriction."
+        )
+    if restriction == "github" and selected_target in ("gitea", "both"):
+        raise GitaError(
+            "This repository is restricted to GitHub only. "
+            "Run 'gita flag clear' to remove the restriction."
+        )
+
     branch_name = choose_push_branch(args)
-    target = choose_push_target(args)
+    target = choose_push_target(args, restriction)
+
+    if restriction == "gitea" and target in ("github", "both"):
+        raise GitaError(
+            "This repository is restricted to Gitea only. "
+            "Run 'gita flag clear' to remove the restriction."
+        )
+    if restriction == "github" and target in ("gitea", "both"):
+        raise GitaError(
+            "This repository is restricted to GitHub only. "
+            "Run 'gita flag clear' to remove the restriction."
+        )
 
     github_user = config.get("github_user")
     archive: str | None = None
@@ -1114,6 +1264,18 @@ def cmd_push(args: argparse.Namespace, config_path: Path | None = None) -> None:
     current = current_branch_name(allow_detached=True)
     if current == "HEAD":
         raise GitaError("Cannot push from a detached HEAD.")
+
+    root = repo_root()
+    added_patterns = ensure_auto_gitignore(root)
+    removed_paths = untrack_auto_ignored(root)
+    if added_patterns:
+        success("Updated .gitignore with default ignore rules.")
+    if removed_paths:
+        warn(
+            "Untracked ignored files: "
+            + ", ".join(removed_paths[:5])
+            + ("..." if len(removed_paths) > 5 else "")
+        )
 
     if current == branch_name:
         git(["add", "-A"])
@@ -1198,6 +1360,55 @@ def cmd_commit(args: argparse.Namespace, config_path: Path | None = None) -> Non
     if output:
         info(output)
     success("Commit created (push was not performed automatically).")
+
+
+def cmd_flag(args: argparse.Namespace, config_path: Path | None = None) -> None:
+    require_repo()
+    action = (getattr(args, "action", None) or "show").lower()
+    value = (getattr(args, "value", None) or "").lower()
+
+    aliases = {
+        "onlygitea": "gitea",
+        "gitea": "gitea",
+        "onlygithub": "github",
+        "github": "github",
+        "both": None,
+        "clear": None,
+        "none": None,
+    }
+
+    if action in ("show", "status"):
+        current = get_push_restriction()
+        info(f"Push target restriction: {push_restriction_label(current)}")
+        return
+
+    if action in ("clear", "unset"):
+        set_push_restriction(None)
+        success("Push target restriction cleared (both allowed).")
+        return
+
+    if action == "set":
+        if value not in aliases:
+            raise GitaError("Usage: gita flag set onlygitea|onlygithub|both")
+        chosen = aliases[value]
+        set_push_restriction(chosen)
+        if chosen is None:
+            success("Push target restriction cleared (both allowed).")
+        else:
+            success(f"Push target restricted to {push_restriction_label(chosen)}.")
+        return
+
+    # Convenience: gita flag onlygitea / gita flag both
+    if action in aliases and not value:
+        chosen = aliases[action]
+        set_push_restriction(chosen)
+        if chosen is None:
+            success("Push target restriction cleared (both allowed).")
+        else:
+            success(f"Push target restricted to {push_restriction_label(chosen)}.")
+        return
+
+    raise GitaError("Usage: gita flag [show|set|clear] [onlygitea|onlygithub|both]")
 
 
 def cmd_branch(args: argparse.Namespace, config_path: Path | None = None) -> None:
@@ -1417,6 +1628,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subparsers.add_parser("list", help="List repositories on Gitea")
 
+    flag_parser = subparsers.add_parser(
+        "flag", help="Show or set a per-repo push target restriction"
+    )
+    flag_parser.add_argument(
+        "action",
+        nargs="?",
+        help="Action: show, set, clear (or onlygitea/onlygithub/both)",
+    )
+    flag_parser.add_argument(
+        "value",
+        nargs="?",
+        help="Value for 'set': onlygitea, onlygithub, both",
+    )
+
     branch_parser = subparsers.add_parser(
         "branch", help="Manage local branches (add/remove/switch/list)"
     )
@@ -1445,6 +1670,7 @@ COMMANDS = {
     "clone": cmd_clone,
     "list": cmd_list,
     "branch": cmd_branch,
+    "flag": cmd_flag,
 }
 
 

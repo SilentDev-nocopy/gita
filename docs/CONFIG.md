@@ -94,17 +94,18 @@ python3 -c "import json,os,pathlib; p=pathlib.Path(os.environ.get('GITA_CONFIG',
 
 `gita flag` stores local git config values:
 
-- `gita.pushTarget`: `gitea` or `github` (absence means no restriction)
+- `gita.pushTarget`: `gitea` or `github` (absence means `both` / no restriction)
 - `gita.noAuGitignore`: `true` disables automatic `.gitignore` updates/untracking on push
 
 Examples:
 
 ```bash
-gita flag set onlygitea
+gita flag destination onlygitea
+gita flag destination onlygit
+gita flag destination both
+gita flag plugin auto-gitignore off
+gita flag plugin auto-gitignore on
 gita flag show
-gita flag clear
-gita flag no-au-gitignore
-gita flag no-au-gitignore off
 ```
 
 ## Auto-ignore patterns
@@ -118,6 +119,6 @@ used by `gita push`.
 - Already-tracked matching files are untracked with `git rm --cached` (files stay
   on disk)
 - To skip this for a single push, use `gita push --no-au-gitignore`
-- To disable it for the current repo, use `gita flag no-au-gitignore`
+- To disable it for the current repo, use `gita flag plugin auto-gitignore off`
 
 This makes the ignore list easy to extend for more languages/tools.

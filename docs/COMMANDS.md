@@ -57,7 +57,7 @@ gita push --to gitea --no-au-gitignore
 - Ensures `.gitignore` contains common junk/cache patterns (from
   `ignore_patterns.txt`) and untracks matching already-tracked files.
 - `--no-au-gitignore` skips that automatic `.gitignore` update and untracking
-  for this push only. For a per-repo setting, use `gita flag no-au-gitignore`.
+  for this push only. For a per-repo setting, use `gita flag plugin auto-gitignore off`.
 - Stages changes (`git add -A`) and asks for a commit message when there are
   staged changes.
 - Pushes the selected local branch to the selected target(s).
@@ -167,22 +167,23 @@ gita branch remove feature-x
   remotes; asks for confirmation. `main` cannot be removed.
 - Interactive mode is available when action/name are omitted.
 
-## `gita flag [show|set|clear|no-au-gitignore] [value]`
+## `gita flag [show|destination|plugin] ...`
 
 Shows/sets per-repo push settings.
 
 ```bash
 gita flag show
-gita flag set onlygitea
-gita flag set onlygithub
-gita flag clear
-gita flag no-au-gitignore
-gita flag no-au-gitignore off
+gita flag destination onlygitea
+gita flag destination onlygit
+gita flag destination both
+gita flag plugin auto-gitignore off
+gita flag plugin auto-gitignore on
 ```
 
-- Push target restriction is stored in local git config (`gita.pushTarget`).
-  - `onlygitea` / `onlygithub` restrict push to that target.
-  - `clear`/`both` removes the push-target restriction (default behavior).
-- Auto `.gitignore` handling can be disabled per repo (`gita.noAuGitignore`):
-  - `gita flag no-au-gitignore` (or `on`) disables auto `.gitignore` updates/untracking on push.
-  - `gita flag no-au-gitignore off` (or `clear`) re-enables it.
+- `destination` controls where `push` is allowed to go (stored as `gita.pushTarget`):
+  - `onlygitea` / `onlygit` (`onlygithub`) restrict push to that target.
+  - `both` removes the restriction (default).
+- `plugin auto-gitignore` controls the automatic `.gitignore` handling on push:
+  - default is **enabled** (`on`)
+  - `off` disables automatic `.gitignore` updates/untracking for this repo
+  - `on` re-enables it (stored as `gita.noAuGitignore` internally)

@@ -37,7 +37,7 @@ complete -c gita -n '__fish_gita_using_command push' -s h -l help -d 'Show help 
 complete -c gita -n '__fish_gita_using_command branch' -a 'add remove switch list' -d 'Branch action'
 complete -c gita -n '__fish_gita_using_command branch' -l remove -d 'Remove the named branch'
 complete -c gita -n '__fish_gita_using_command branch' -s h -l help -d 'Show help message and exit'
-complete -c gita -n '__fish_gita_using_command flag' -a 'show set clear unset no-au-gitignore onlygitea onlygithub both' -d 'Flag action or value'
+complete -c gita -n '__fish_gita_using_command flag' -a 'show destination plugin' -d 'Flag action'
 complete -c gita -n '__fish_gita_using_command flag' -s h -l help -d 'Show help message and exit'
 complete -c gita -n '__fish_gita_using_command commit' -s h -l help -d 'Show help message and exit'
 complete -c gita -n '__fish_gita_using_command pull' -s h -l help -d 'Show help message and exit'

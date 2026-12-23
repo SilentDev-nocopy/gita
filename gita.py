@@ -1417,59 +1417,100 @@ def cmd_flag(args: argparse.Namespace, config_path: Path | None = None) -> None:
     action = (getattr(args, "action", None) or "show").lower()
     value = (getattr(args, "value", None) or "").lower()
 
-    aliases = {
+    destination_aliases = {
         "onlygitea": "gitea",
+        "gitea": "gitea",
         "onlygithub": "github",
+        "onlygit": "github",
+        "github": "github",
+        "git": "github",
         "both": None,
+        "all": None,
         "clear": None,
         "none": None,
+        "default": None,
     }
 
-    if action in ("show", "status"):
+    def show_flags() -> None:
         current = get_push_restriction()
-        info(f"Push target restriction: {push_restriction_label(current)}")
+        info(f"Destination: {push_restriction_label(current)}")
         no_au = get_no_au_gitignore()
-        info(f"Auto .gitignore on push: {'disabled' if no_au else 'enabled'}")
+        info(f"Plugin auto-gitignore: {'disabled' if no_au else 'enabled'}")
+
+    if action in ("show", "status"):
+        show_flags()
         return
 
+    if action == "destination":
+        if not value:
+            current = get_push_restriction()
+            info(f"Destination: {push_restriction_label(current)}")
+            return
+        if value not in destination_aliases:
+            raise GitaError("Usage: gita flag destination onlygitea|onlygit|both")
+        chosen = destination_aliases[value]
+        set_push_restriction(chosen)
+        if chosen is None:
+            success("Destination set to both.")
+        else:
+            success(f"Destination set to {push_restriction_label(chosen)}.")
+        return
+
+    if action == "plugin":
+        plugin = value
+        option = (getattr(args, "extra", None) or "").lower()
+        if plugin in ("auto-gitignore", "auto_gitignore", "autogitignore", "gitignore"):
+            if option in ("", "on", "enable", "enabled", "true", "1", "yes"):
+                set_no_au_gitignore(False)
+            elif option in ("off", "disable", "disabled", "false", "0", "no"):
+                set_no_au_gitignore(True)
+            elif option == "toggle":
+                set_no_au_gitignore(not get_no_au_gitignore())
+            else:
+                raise GitaError("Usage: gita flag plugin auto-gitignore [on|off]")
+            no_au = get_no_au_gitignore()
+            success(f"Plugin auto-gitignore: {'disabled' if no_au else 'enabled'}.")
+            return
+        if not plugin:
+            raise GitaError("Usage: gita flag plugin auto-gitignore [on|off]")
+        raise GitaError(f"Unknown plugin: {plugin}. Available: auto-gitignore")
+
+    # Backward-compatible shortcuts
     if action in ("clear", "unset"):
         set_push_restriction(None)
-        success("Push target restriction cleared (both allowed).")
+        success("Destination set to both.")
         return
-
-    if action == "set":
-        if value not in aliases:
-            raise GitaError("Usage: gita flag set onlygitea|onlygithub|both")
-        chosen = aliases[value]
+    if action == "set" and value in destination_aliases:
+        chosen = destination_aliases[value]
         set_push_restriction(chosen)
         if chosen is None:
-            success("Push target restriction cleared (both allowed).")
+            success("Destination set to both.")
         else:
-            success(f"Push target restricted to {push_restriction_label(chosen)}.")
+            success(f"Destination set to {push_restriction_label(chosen)}.")
         return
-
-    # Convenience: gita flag onlygitea / gita flag both
-    if action in aliases and not value:
-        chosen = aliases[action]
+    if action in destination_aliases and not value:
+        chosen = destination_aliases[action]
         set_push_restriction(chosen)
         if chosen is None:
-            success("Push target restriction cleared (both allowed).")
+            success("Destination set to both.")
         else:
-            success(f"Push target restricted to {push_restriction_label(chosen)}.")
+            success(f"Destination set to {push_restriction_label(chosen)}.")
         return
-
     if action in ("no-au-gitignore", "no_au_gitignore", "noautogitignore"):
-        if value in ("", "on", "enable", "enabled", "true", "1", "yes"):
-            set_no_au_gitignore(True)
-            success("Auto .gitignore updates disabled for this repository.")
+        if value in ("", "on", "enable", "enabled", "true", "1", "yes", "off", "disable", "disabled", "false", "0", "no", "clear", "unset"):
+            if value in ("off", "disable", "disabled", "false", "0", "no", "clear", "unset"):
+                set_no_au_gitignore(False)
+            else:
+                # "gita flag no-au-gitignore" used to mean "disable it" - keep that meaning
+                set_no_au_gitignore(True)
+            no_au = get_no_au_gitignore()
+            success(f"Plugin auto-gitignore: {'disabled' if no_au else 'enabled'}.")
             return
-        if value in ("off", "disable", "disabled", "false", "0", "no", "clear", "unset"):
-            set_no_au_gitignore(False)
-            success("Auto .gitignore updates enabled for this repository.")
-            return
-        raise GitaError("Usage: gita flag no-au-gitignore [on|off]")
+        raise GitaError("Usage: gita flag plugin auto-gitignore [on|off]")
 
-    raise GitaError("Usage: gita flag [show|set|clear|no-au-gitignore] [value]")
+    raise GitaError(
+        "Usage: gita flag destination <onlygitea|onlygithub|both> | gita flag plugin auto-gitignore [on|off] | gita flag show"
+    )
 
 
 def cmd_branch(args: argparse.Namespace, config_path: Path | None = None) -> None:
@@ -1824,17 +1865,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     flag_parser = subparsers.add_parser(
-        "flag", help="Show or set per-repo push settings (target lock, auto .gitignore)"
+        "flag", help="Show or set per-repo push settings (destination, plugins)"
     )
     flag_parser.add_argument(
         "action",
         nargs="?",
-        help="Action: show, set, clear, no-au-gitignore (or onlygitea/onlygithub/both)",
+        help="Action: show, destination, plugin",
     )
     flag_parser.add_argument(
         "value",
         nargs="?",
-        help="Value for 'set': onlygitea, onlygithub, both; for 'no-au-gitignore': on/off",
+        help="Value: destination target (onlygitea/onlygithub/both) or plugin name (auto-gitignore)",
+    )
+    flag_parser.add_argument(
+        "extra",
+        nargs="?",
+        help="Optional plugin option (on/off)",
     )
 
     branch_parser = subparsers.add_parser(

@@ -41,12 +41,14 @@ _gita_completions() {
             COMPREPLY=( $(compgen -W "add remove switch list --remove -h --help" -- "$cur") )
             ;;
         flag)
-            if [[ "$prev" == "set" ]]; then
-                COMPREPLY=( $(compgen -W "onlygitea onlygithub both" -- "$cur") )
-            elif [[ "$prev" == "no-au-gitignore" ]]; then
+            if [[ "$prev" == "destination" ]]; then
+                COMPREPLY=( $(compgen -W "onlygitea onlygit both" -- "$cur") )
+            elif [[ "$prev" == "plugin" ]]; then
+                COMPREPLY=( $(compgen -W "auto-gitignore" -- "$cur") )
+            elif [[ "$prev" == "auto-gitignore" ]]; then
                 COMPREPLY=( $(compgen -W "on off" -- "$cur") )
             else
-                COMPREPLY=( $(compgen -W "show set clear unset no-au-gitignore onlygitea onlygithub both -h --help" -- "$cur") )
+                COMPREPLY=( $(compgen -W "show destination plugin -h --help" -- "$cur") )
             fi
             ;;
         delete|git-delete|commit|pull|stat|clone|list|help)

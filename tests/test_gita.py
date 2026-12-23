@@ -586,20 +586,23 @@ class PushTests(GitaTestCase):
                     if call[:4] == ["config", "--local", "--unset-all", "gita.pushTarget"]:
                         return completed(args, 1, "")
                 return completed(args, 1, "")
+            if args[:4] == ["config", "--local", "--get", "gita.noAuGitignore"]:
+                return completed(args, 1, "")
             return fake(args, check=check, cwd=cwd)
 
         with patch.object(gita, "git", side_effect=fake_side):
-            code, out, err = self.run_cli(["flag", "set", "onlygitea"])
+            code, out, err = self.run_cli(["flag", "destination", "onlygitea"])
             self.assertEqual(code, 0, err)
-            self.assertIn("restricted to Gitea only", out)
+            self.assertIn("gitea only", out.lower())
 
             code, out, err = self.run_cli(["flag", "show"])
             self.assertEqual(code, 0, err)
-            self.assertIn("Gitea only", out)
+            self.assertIn("destination:", out.lower())
+            self.assertIn("gitea only", out.lower())
 
-            code, out, err = self.run_cli(["flag", "clear"])
+            code, out, err = self.run_cli(["flag", "destination", "both"])
             self.assertEqual(code, 0, err)
-            self.assertIn("cleared", out.lower())
+            self.assertIn("both", out.lower())
 
             code, out, err = self.run_cli(["flag", "show"])
             self.assertEqual(code, 0, err)
@@ -863,7 +866,7 @@ class GitignoreTests(GitaTestCase):
         self.assertFalse(any(c[:2] == ["rm", "--cached"] for c in calls))
         self.assertIn(["push", "gitea:SilentDev/Repo.git", "main"], calls)
 
-    def test_flag_no_au_gitignore_persists_and_skips_push(self) -> None:
+    def test_flag_plugin_auto_gitignore_persists_and_skips_push(self) -> None:
         self.write_config(github_user="SilentDev")
         fake, calls = make_git(
             remote_url="gitea:SilentDev/Repo.git",
@@ -883,13 +886,13 @@ class GitignoreTests(GitaTestCase):
             return fake(args, check=check, cwd=cwd)
 
         with patch.object(gita, "git", side_effect=fake_side):
-            code, out, err = self.run_cli(["flag", "no-au-gitignore"])
+            code, out, err = self.run_cli(["flag", "plugin", "auto-gitignore", "off"])
             self.assertEqual(code, 0, err)
             self.assertIn("disabled", out.lower())
 
             code, out, err = self.run_cli(["flag", "show"])
             self.assertEqual(code, 0, err)
-            self.assertIn("auto .gitignore on push: disabled", out.lower())
+            self.assertIn("plugin auto-gitignore: disabled", out.lower())
 
             with patch("builtins.input", side_effect=[""]):
                 code, out, err = self.run_cli(["push", "--to", "gitea"])
@@ -897,7 +900,7 @@ class GitignoreTests(GitaTestCase):
             self.assertFalse((self.workdir / ".gitignore").exists())
             self.assertFalse(any(c[:2] == ["rm", "--cached"] for c in calls))
 
-            code, out, err = self.run_cli(["flag", "no-au-gitignore", "off"])
+            code, out, err = self.run_cli(["flag", "plugin", "auto-gitignore", "on"])
             self.assertEqual(code, 0, err)
             self.assertIn("enabled", out.lower())
 

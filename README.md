@@ -97,7 +97,9 @@ See [docs/CONFIG.md](docs/CONFIG.md) for details and troubleshooting.
 | `gita delete [name]` | Delete remote repo on Gitea/GitHub (interactive, confirmed) |
 | `gita git-delete` | Delete local `.git` folder (turn project into a normal folder) |
 | `gita branch [add\|remove\|switch\|list] [NAME]` | Manage local branches (remove also tries remotes) |
-| `gita flag [show\|set\|clear\|no-au-gitignore] [value]` | Per-repo push target lock / disable auto `.gitignore` on push |
+| `gita flag show` | Show per-repo push destination and plugin settings |
+| `gita flag destination onlygitea\|onlygit\|both` | Set push destination (default: `both`) |
+| `gita flag plugin auto-gitignore [on\|off]` | Enable/disable auto `.gitignore` plugin (default: `on`) |
 | `gita help` | Show help (`gita --help` also works) |
 
 For command details and examples, see [docs/COMMANDS.md](docs/COMMANDS.md).
@@ -111,13 +113,13 @@ For command details and examples, see [docs/COMMANDS.md](docs/COMMANDS.md).
 - **`push` targets:** interactive choices are Gitea / GitHub / Both. GitHub push
   URL comes from an existing `origin` GitHub push URL (if present) or from the
   configured GitHub username (`git@github.com:<user>/<repo>.git`).
-- **Push lock (`flag`):** per-repo, stored in local git config. When locked to
-  `onlygitea` or `onlygithub`, push offers only that target and rejects other
-  `--to` values. `gita flag no-au-gitignore` disables auto `.gitignore` handling for the repo.
+- **Flags (`gita flag`):** per-repo settings stored in local git config.
+  - `destination`: `onlygitea` / `onlygit` / `both` (default `both`).
+  - `plugin auto-gitignore`: `on` / `off` (default `on`).
 - **Auto `.gitignore`:** on every `push`, gita appends missing common junk/cache
   patterns (from `ignore_patterns.txt`) and untracks already-tracked matching
   files before staging. Use `--no-au-gitignore` for a single push, or
-  `gita flag no-au-gitignore` to disable it for the repo.
+  `gita flag plugin auto-gitignore off` to disable it for the repo.
   See [docs/CONFIG.md](docs/CONFIG.md).
 - **Delete vs git-delete:**
   - `delete` removes a **remote** repository (Gitea/GitHub API). It does not

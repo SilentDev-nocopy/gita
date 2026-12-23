@@ -90,12 +90,12 @@ Check config:
 python3 -c "import json,os,pathlib; p=pathlib.Path(os.environ.get('GITA_CONFIG','~/.config/gita/config.json')).expanduser(); c=json.load(open(p)); print('github_user=',c.get('github_user')); print('github_token_saved=', bool(c.get('github_token')))"
 ```
 
-## Per-repo push lock
+## Per-repo push settings (`gita flag`)
 
-`gita flag` stores a local git config value:
+`gita flag` stores local git config values:
 
-- key: `gita.pushTarget`
-- values: `gitea` or `github` (absence means no restriction)
+- `gita.pushTarget`: `gitea` or `github` (absence means no restriction)
+- `gita.noAuGitignore`: `true` disables automatic `.gitignore` updates/untracking on push
 
 Examples:
 
@@ -103,6 +103,8 @@ Examples:
 gita flag set onlygitea
 gita flag show
 gita flag clear
+gita flag no-au-gitignore
+gita flag no-au-gitignore off
 ```
 
 ## Auto-ignore patterns
@@ -116,5 +118,6 @@ used by `gita push`.
 - Already-tracked matching files are untracked with `git rm --cached` (files stay
   on disk)
 - To skip this for a single push, use `gita push --no-au-gitignore`
+- To disable it for the current repo, use `gita flag no-au-gitignore`
 
 This makes the ignore list easy to extend for more languages/tools.

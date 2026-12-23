@@ -863,6 +863,44 @@ class GitignoreTests(GitaTestCase):
         self.assertFalse(any(c[:2] == ["rm", "--cached"] for c in calls))
         self.assertIn(["push", "gitea:SilentDev/Repo.git", "main"], calls)
 
+    def test_flag_no_au_gitignore_persists_and_skips_push(self) -> None:
+        self.write_config(github_user="SilentDev")
+        fake, calls = make_git(
+            remote_url="gitea:SilentDev/Repo.git",
+            staged=False,
+            upstream=True,
+            tracked_files=["__pycache__/gita.cpython-315.pyc", "main.py"],
+        )
+
+        def fake_side(args, check: bool = True, cwd=None):
+            if args[:4] == ["config", "--local", "--get", "gita.noAuGitignore"]:
+                for call in reversed(calls):
+                    if call[:3] == ["config", "--local", "gita.noAuGitignore"] and len(call) == 4:
+                        return completed(args, 0, call[3] + "\n")
+                    if call[:4] == ["config", "--local", "--unset-all", "gita.noAuGitignore"]:
+                        return completed(args, 1, "")
+                return completed(args, 1, "")
+            return fake(args, check=check, cwd=cwd)
+
+        with patch.object(gita, "git", side_effect=fake_side):
+            code, out, err = self.run_cli(["flag", "no-au-gitignore"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("disabled", out.lower())
+
+            code, out, err = self.run_cli(["flag", "show"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("auto .gitignore on push: disabled", out.lower())
+
+            with patch("builtins.input", side_effect=[""]):
+                code, out, err = self.run_cli(["push", "--to", "gitea"])
+            self.assertEqual(code, 0, err)
+            self.assertFalse((self.workdir / ".gitignore").exists())
+            self.assertFalse(any(c[:2] == ["rm", "--cached"] for c in calls))
+
+            code, out, err = self.run_cli(["flag", "no-au-gitignore", "off"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("enabled", out.lower())
+
 
 class CloneAndListTests(GitaTestCase):
     def test_clone_uses_ssh_url_and_refuses_existing_directory(self) -> None:

@@ -477,6 +477,7 @@ def require_origin() -> str:
 
 PUSH_TARGETS = ("gitea", "github", "both")
 PUSH_RESTRICTION_KEY = "gita.pushTarget"
+NO_AU_GITIGNORE_KEY = "gita.noAuGitignore"
 IGNORE_PATTERNS_FILE = Path(__file__).resolve().parent / "ignore_patterns.txt"
 DEFAULT_AUTO_GITIGNORE_PATTERNS = [
     "__pycache__/",
@@ -636,6 +637,21 @@ def set_push_restriction(value: str | None) -> None:
         git(["config", "--local", "--unset-all", PUSH_RESTRICTION_KEY], check=False)
         return
     git(["config", "--local", PUSH_RESTRICTION_KEY, value])
+
+
+def get_no_au_gitignore() -> bool:
+    result = git(["config", "--local", "--get", NO_AU_GITIGNORE_KEY], check=False)
+    if result.returncode != 0:
+        return False
+    value = (result.stdout or "").strip().lower()
+    return value in ("true", "1", "yes", "on")
+
+
+def set_no_au_gitignore(enabled: bool | None) -> None:
+    if not enabled:
+        git(["config", "--local", "--unset-all", NO_AU_GITIGNORE_KEY], check=False)
+        return
+    git(["config", "--local", NO_AU_GITIGNORE_KEY, "true"])
 
 
 def choose_push_target(args: argparse.Namespace, restriction: str | None = None) -> str:
@@ -1300,7 +1316,7 @@ def cmd_push(args: argparse.Namespace, config_path: Path | None = None) -> None:
     if current == "HEAD":
         raise GitaError("Cannot push from a detached HEAD.")
 
-    if not getattr(args, "no_au_gitignore", False):
+    if not getattr(args, "no_au_gitignore", False) and not get_no_au_gitignore():
         root = repo_root()
         ensure_auto_gitignore(root)
         removed_paths = untrack_auto_ignored(root)
@@ -1412,6 +1428,8 @@ def cmd_flag(args: argparse.Namespace, config_path: Path | None = None) -> None:
     if action in ("show", "status"):
         current = get_push_restriction()
         info(f"Push target restriction: {push_restriction_label(current)}")
+        no_au = get_no_au_gitignore()
+        info(f"Auto .gitignore on push: {'disabled' if no_au else 'enabled'}")
         return
 
     if action in ("clear", "unset"):
@@ -1440,7 +1458,18 @@ def cmd_flag(args: argparse.Namespace, config_path: Path | None = None) -> None:
             success(f"Push target restricted to {push_restriction_label(chosen)}.")
         return
 
-    raise GitaError("Usage: gita flag [show|set|clear] [onlygitea|onlygithub|both]")
+    if action in ("no-au-gitignore", "no_au_gitignore", "noautogitignore"):
+        if value in ("", "on", "enable", "enabled", "true", "1", "yes"):
+            set_no_au_gitignore(True)
+            success("Auto .gitignore updates disabled for this repository.")
+            return
+        if value in ("off", "disable", "disabled", "false", "0", "no", "clear", "unset"):
+            set_no_au_gitignore(False)
+            success("Auto .gitignore updates enabled for this repository.")
+            return
+        raise GitaError("Usage: gita flag no-au-gitignore [on|off]")
+
+    raise GitaError("Usage: gita flag [show|set|clear|no-au-gitignore] [value]")
 
 
 def cmd_branch(args: argparse.Namespace, config_path: Path | None = None) -> None:
@@ -1795,17 +1824,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     flag_parser = subparsers.add_parser(
-        "flag", help="Show or set a per-repo push target restriction"
+        "flag", help="Show or set per-repo push settings (target lock, auto .gitignore)"
     )
     flag_parser.add_argument(
         "action",
         nargs="?",
-        help="Action: show, set, clear (or onlygitea/onlygithub/both)",
+        help="Action: show, set, clear, no-au-gitignore (or onlygitea/onlygithub/both)",
     )
     flag_parser.add_argument(
         "value",
         nargs="?",
-        help="Value for 'set': onlygitea, onlygithub, both",
+        help="Value for 'set': onlygitea, onlygithub, both; for 'no-au-gitignore': on/off",
     )
 
     branch_parser = subparsers.add_parser(

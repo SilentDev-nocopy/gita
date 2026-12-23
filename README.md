@@ -97,7 +97,7 @@ See [docs/CONFIG.md](docs/CONFIG.md) for details and troubleshooting.
 | `gita delete [name]` | Delete remote repo on Gitea/GitHub (interactive, confirmed) |
 | `gita git-delete` | Delete local `.git` folder (turn project into a normal folder) |
 | `gita branch [add\|remove\|switch\|list] [NAME]` | Manage local branches (remove also tries remotes) |
-| `gita flag [show\|set\|clear] [onlygitea\|onlygithub\|both]` | Per-repo push target lock |
+| `gita flag [show\|set\|clear\|no-au-gitignore] [value]` | Per-repo push target lock / disable auto `.gitignore` on push |
 | `gita help` | Show help (`gita --help` also works) |
 
 For command details and examples, see [docs/COMMANDS.md](docs/COMMANDS.md).
@@ -113,10 +113,11 @@ For command details and examples, see [docs/COMMANDS.md](docs/COMMANDS.md).
   configured GitHub username (`git@github.com:<user>/<repo>.git`).
 - **Push lock (`flag`):** per-repo, stored in local git config. When locked to
   `onlygitea` or `onlygithub`, push offers only that target and rejects other
-  `--to` values.
+  `--to` values. `gita flag no-au-gitignore` disables auto `.gitignore` handling for the repo.
 - **Auto `.gitignore`:** on every `push`, gita appends missing common junk/cache
   patterns (from `ignore_patterns.txt`) and untracks already-tracked matching
-  files before staging. Use `--no-au-gitignore` to skip this for a single push.
+  files before staging. Use `--no-au-gitignore` for a single push, or
+  `gita flag no-au-gitignore` to disable it for the repo.
   See [docs/CONFIG.md](docs/CONFIG.md).
 - **Delete vs git-delete:**
   - `delete` removes a **remote** repository (Gitea/GitHub API). It does not

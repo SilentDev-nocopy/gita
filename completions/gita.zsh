@@ -56,8 +56,8 @@ _gita() {
           ;;
         flag)
           _arguments \
-            '1:action:(show set clear unset onlygitea onlygithub both)' \
-            '2:value:(onlygitea onlygithub both)' \
+            '1:action:(show set clear unset no-au-gitignore onlygitea onlygithub both)' \
+            '2:value:(onlygitea onlygithub both on off)' \
             '(-h --help)'{-h,--help}'[Show help message and exit]'
           ;;
         commit|clone)

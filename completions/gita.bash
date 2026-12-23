@@ -43,8 +43,10 @@ _gita_completions() {
         flag)
             if [[ "$prev" == "set" ]]; then
                 COMPREPLY=( $(compgen -W "onlygitea onlygithub both" -- "$cur") )
+            elif [[ "$prev" == "no-au-gitignore" ]]; then
+                COMPREPLY=( $(compgen -W "on off" -- "$cur") )
             else
-                COMPREPLY=( $(compgen -W "show set clear unset onlygitea onlygithub both -h --help" -- "$cur") )
+                COMPREPLY=( $(compgen -W "show set clear unset no-au-gitignore onlygitea onlygithub both -h --help" -- "$cur") )
             fi
             ;;
         delete|git-delete|commit|pull|stat|clone|list|help)

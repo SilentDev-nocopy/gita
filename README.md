@@ -88,7 +88,7 @@ See [docs/CONFIG.md](docs/CONFIG.md) for details and troubleshooting.
 | --- | --- |
 | `gita setup [--github]` | Configure/check Gitea connection; optionally store GitHub username/token |
 | `gita init [NAME] [--to gitea\|github\|both] [--code]` | Create remote repo (API), run `git init -b main`, set `origin` |
-| `gita push [--to gitea\|github\|both]` | `git add -A`, ask for commit message (if needed), push to selected target(s) |
+| `gita push [--to gitea\|github\|both] [--no-au-gitignore]` | `git add -A`, ask for commit message (if needed), push to selected target(s) |
 | `gita pull` | `git pull` from `origin` |
 | `gita commit "MESSAGE"` | `git add -A` + commit (no push) |
 | `gita stat` | Show changed files + last commit; also shows last recorded push |
@@ -116,7 +116,8 @@ For command details and examples, see [docs/COMMANDS.md](docs/COMMANDS.md).
   `--to` values.
 - **Auto `.gitignore`:** on every `push`, gita appends missing common junk/cache
   patterns (from `ignore_patterns.txt`) and untracks already-tracked matching
-  files before staging. See [docs/CONFIG.md](docs/CONFIG.md).
+  files before staging. Use `--no-au-gitignore` to skip this for a single push.
+  See [docs/CONFIG.md](docs/CONFIG.md).
 - **Delete vs git-delete:**
   - `delete` removes a **remote** repository (Gitea/GitHub API). It does not
     delete local files.

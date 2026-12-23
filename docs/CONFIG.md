@@ -115,5 +115,6 @@ used by `gita push`.
 - Patterns are appended to `.gitignore` only when missing (no overwrite)
 - Already-tracked matching files are untracked with `git rm --cached` (files stay
   on disk)
+- To skip this for a single push, use `gita push --no-au-gitignore`
 
 This makes the ignore list easy to extend for more languages/tools.

@@ -32,6 +32,7 @@ complete -c gita -n '__fish_gita_using_command init' -l code -d 'Open the projec
 complete -c gita -n '__fish_gita_using_command init' -l to -r -a 'gitea github both' -d 'Create target'
 complete -c gita -n '__fish_gita_using_command init' -s h -l help -d 'Show help message and exit'
 complete -c gita -n '__fish_gita_using_command push' -l to -r -a 'gitea github both' -d 'Push target'
+complete -c gita -n '__fish_gita_using_command push' -l no-au-gitignore -d 'Skip automatic .gitignore updates and untracking for this push'
 complete -c gita -n '__fish_gita_using_command push' -s h -l help -d 'Show help message and exit'
 complete -c gita -n '__fish_gita_using_command branch' -a 'add remove switch list' -d 'Branch action'
 complete -c gita -n '__fish_gita_using_command branch' -l remove -d 'Remove the named branch'

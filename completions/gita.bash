@@ -34,7 +34,7 @@ _gita_completions() {
             if [[ "$prev" == "--to" ]]; then
                 COMPREPLY=( $(compgen -W "gitea github both" -- "$cur") )
             else
-                COMPREPLY=( $(compgen -W "--to -h --help" -- "$cur") )
+                COMPREPLY=( $(compgen -W "--to --no-au-gitignore -h --help" -- "$cur") )
             fi
             ;;
         branch)

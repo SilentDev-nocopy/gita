@@ -41,13 +41,14 @@ gita init myrepo --to both --code
 - `--to` skips the interactive target prompt.
 - `--code` opens the directory in VS Code after setup (if `code` is available).
 
-## `gita push [--to gitea|github|both]`
+## `gita push [--to gitea|github|both] [--no-au-gitignore]`
 
 Commits local work (when on the selected branch) and pushes.
 
 ```bash
 gita push
 gita push --to gitea
+gita push --to gitea --no-au-gitignore
 ```
 
 - Requires a Git repo with an `origin` remote.
@@ -55,6 +56,8 @@ gita push --to gitea
   conflicting `--to` values are rejected.
 - Ensures `.gitignore` contains common junk/cache patterns (from
   `ignore_patterns.txt`) and untracks matching already-tracked files.
+- `--no-au-gitignore` skips that automatic `.gitignore` update and untracking
+  for this push only.
 - Stages changes (`git add -A`) and asks for a commit message when there are
   staged changes.
 - Pushes the selected local branch to the selected target(s).

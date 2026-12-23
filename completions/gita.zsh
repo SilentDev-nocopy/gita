@@ -44,6 +44,7 @@ _gita() {
         push)
           _arguments \
             '--to[Push target]:target:(gitea github both)' \
+            '--no-au-gitignore[Skip automatic .gitignore updates and untracking for this push]' \
             '(-h --help)'{-h,--help}'[Show help message and exit]'
           ;;
         branch)

@@ -847,6 +847,22 @@ class GitignoreTests(GitaTestCase):
         self.assertEqual(gi.count("__pycache__/"), 1)
         self.assertNotIn("Updated .gitignore", out)
 
+    def test_push_no_au_gitignore_skips_auto_ignore(self) -> None:
+        self.write_config(github_user="SilentDev")
+        fake, calls = make_git(
+            remote_url="gitea:SilentDev/Repo.git",
+            staged=False,
+            upstream=True,
+            tracked_files=["__pycache__/gita.cpython-315.pyc", "main.py"],
+        )
+        with patch.object(gita, "git", side_effect=fake), patch("builtins.input", side_effect=[""]):
+            code, out, err = self.run_cli(["push", "--to", "gitea", "--no-au-gitignore"])
+
+        self.assertEqual(code, 0, err)
+        self.assertFalse((self.workdir / ".gitignore").exists())
+        self.assertFalse(any(c[:2] == ["rm", "--cached"] for c in calls))
+        self.assertIn(["push", "gitea:SilentDev/Repo.git", "main"], calls)
+
 
 class CloneAndListTests(GitaTestCase):
     def test_clone_uses_ssh_url_and_refuses_existing_directory(self) -> None:

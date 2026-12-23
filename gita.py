@@ -1300,15 +1300,16 @@ def cmd_push(args: argparse.Namespace, config_path: Path | None = None) -> None:
     if current == "HEAD":
         raise GitaError("Cannot push from a detached HEAD.")
 
-    root = repo_root()
-    ensure_auto_gitignore(root)
-    removed_paths = untrack_auto_ignored(root)
-    if removed_paths:
-        warn(
-            "Untracked ignored files: "
-            + ", ".join(removed_paths[:5])
-            + ("..." if len(removed_paths) > 5 else "")
-        )
+    if not getattr(args, "no_au_gitignore", False):
+        root = repo_root()
+        ensure_auto_gitignore(root)
+        removed_paths = untrack_auto_ignored(root)
+        if removed_paths:
+            warn(
+                "Untracked ignored files: "
+                + ", ".join(removed_paths[:5])
+                + ("..." if len(removed_paths) > 5 else "")
+            )
 
     if current == branch_name:
         git(["add", "-A"])
@@ -1761,6 +1762,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--to",
         choices=PUSH_TARGETS,
         help="Push target (default: ask interactively): gitea, github or both",
+    )
+    push_parser.add_argument(
+        "--no-au-gitignore",
+        action="store_true",
+        help="Skip automatic .gitignore updates and untracking for this push",
     )
     subparsers.add_parser("pull", help="Pull changes from origin")
     commit_parser = subparsers.add_parser("commit", help="Commit without pushing")

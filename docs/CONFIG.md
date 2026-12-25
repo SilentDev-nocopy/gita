@@ -21,6 +21,30 @@ Typical keys:
 - `github_user` is used to derive GitHub SSH URLs (`git@github.com:<user>/<repo>.git`).
 - `github_token` is optional but required for GitHub API operations done by gita.
 - File is written with owner-only permissions (`0600`).
+- Re-running `gita setup` and pressing Enter keeps the existing values, including
+  the Gitea token.
+
+## Global Git SSH rewrite (`insteadOf`)
+
+`gita setup` adds a global `git config` rule derived from `url` and `ssh_host`:
+
+```ini
+[url "gitea:"]
+    insteadOf = http://gitea.example.com:3000/
+    insteadOf = https://gitea.example.com:3000/
+```
+
+This makes plain `git push` / `git pull` / `git clone` use the SSH host alias
+(and your SSH key) whenever a remote points at that Gitea web URL, so no
+username/password prompt appears. It applies to every existing and future
+repository, is idempotent across repeated `gita setup` runs, and does not affect
+other Git hosts.
+
+Check the current rules with:
+
+```bash
+git config --global --get-all url.gitea:.insteadOf
+```
 
 ## Gitea token
 

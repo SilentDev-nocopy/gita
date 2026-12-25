@@ -475,6 +475,39 @@ def require_origin() -> str:
     return result.stdout.strip()
 
 
+def configure_git_ssh_rewrite(url: str, ssh_host: str) -> None:
+    """Rewrite this Gitea's HTTP URLs to the SSH host alias in global git config.
+
+    This makes git push/pull/clone use the SSH key instead of asking for a
+    username/password, for every existing and future repository pointing at the
+    configured Gitea web URL.
+    """
+    parsed = urllib.parse.urlsplit(url)
+    netloc = parsed.netloc.lower()
+    if parsed.scheme not in ("http", "https") or not netloc:
+        return
+    key = f"url.{ssh_host}:.insteadOf"
+    prefixes = sorted({f"{scheme}://{netloc}/" for scheme in ("http", "https")})
+    try:
+        current = git(["config", "--global", "--get-all", key], check=False)
+        present = {line.strip() for line in current.stdout.splitlines() if line.strip()}
+        missing = [prefix for prefix in prefixes if prefix not in present]
+        failed = False
+        for prefix in missing:
+            result = git(["config", "--global", "--add", key, prefix], check=False)
+            if result.returncode != 0:
+                failed = True
+                details = (result.stderr or result.stdout or "").strip()
+                warn(f"Could not configure git SSH rewrite for {prefix}: {details}")
+        if missing and not failed:
+            success(
+                f"Git HTTP -> SSH rewrite configured: "
+                f"{', '.join(prefixes)} -> {ssh_host}:"
+            )
+    except GitaError as exc:
+        warn(f"Could not configure git SSH rewrite: {exc}")
+
+
 PUSH_TARGETS = ("gitea", "github", "both")
 PUSH_RESTRICTION_KEY = "gita.pushTarget"
 NO_AU_GITIGNORE_KEY = "gita.noAuGitignore"
@@ -972,9 +1005,13 @@ def open_in_vscode() -> None:
 # ---------------------------------------------------------------------------
 
 
-def prompt_required(label: str, hints: list[str]) -> str:
+def prompt_required(
+    label: str, hints: list[str], default: str | None = None
+) -> str:
     """Ask for a value, showing where to find it on separate lines."""
     info(f"\n{label}")
+    if default:
+        hint(f"  Current: {default} (press Enter to keep it)")
     for line in hints:
         hint(f"  {line}")
     try:
@@ -982,6 +1019,8 @@ def prompt_required(label: str, hints: list[str]) -> str:
     except EOFError:
         raise GitaError("Input was interrupted.") from None
     if not value:
+        if default:
+            return default
         raise GitaError(f"{label} cannot be empty.")
     return value
 
@@ -1068,6 +1107,13 @@ def cmd_setup(args: argparse.Namespace, config_path: Path | None = None) -> None
             info(f"No GitHub account configured ({path}).")
         return
 
+    existing: dict[str, str] = {}
+    if path.is_file():
+        try:
+            existing = load_config(path)
+        except GitaError:
+            warn(f"Existing configuration at {path} is invalid; starting fresh.")
+
     info("Enter your self-hosted Gitea details:")
 
     url = normalize_url(
@@ -1077,6 +1123,7 @@ def cmd_setup(args: argparse.Namespace, config_path: Path | None = None) -> None
                 "Where: the address you open in your browser.",
                 "Example: http://gitea.example.com:3000",
             ],
+            existing.get("url"),
         )
     )
     owner = prompt_required(
@@ -1085,6 +1132,7 @@ def cmd_setup(args: argparse.Namespace, config_path: Path | None = None) -> None
             "Where: Settings -> Profile in your Gitea.",
             "Example: SilentDev",
         ],
+        existing.get("owner"),
     )
     ssh_host = prompt_required(
         "SSH host alias",
@@ -1093,30 +1141,39 @@ def cmd_setup(args: argparse.Namespace, config_path: Path | None = None) -> None
             "Example: gitea",
             "Check:  grep '^Host ' ~/.ssh/config",
         ],
+        existing.get("ssh_host"),
     )
 
     info("\nGitea API token")
-    hint("  Where: Settings -> Applications -> Generate Token in your Gitea.")
+    current_token = existing.get("token")
+    if current_token:
+        hint("  Current Gitea token: configured (hidden).")
+        hint("  Press Enter to keep it, or type a new token to replace it.")
+    else:
+        hint("  Where: Settings -> Applications -> Generate Token in your Gitea.")
     try:
-        token = getpass.getpass("  > ").strip()
+        entered_token = getpass.getpass("  > ").strip()
     except (EOFError, KeyboardInterrupt):
         raise GitaError("Token input was interrupted.") from None
+    token = entered_token or current_token or ""
     if not token:
         raise GitaError("The token cannot be empty.")
+    remember_secret(token)
 
     client = GiteaClient(url, token)
     user = client.get_user()
     success(f"Connection verified: {user['login']} @ {url}")
 
-    github_user = ask_github_user()
+    github_user = ask_github_user(existing.get("github_user"))
     config = {"url": url, "owner": owner, "ssh_host": ssh_host, "token": token}
     if github_user:
         config["github_user"] = github_user
-        github_token = ask_github_token()
+        github_token = ask_github_token(existing.get("github_token"))
         if github_token:
             config["github_token"] = github_token
     save_config(path, config)
     success(f"Settings saved to {path} (owner-only permissions).")
+    configure_git_ssh_rewrite(url, ssh_host)
     if github_user:
         msg = (
             f"GitHub account: {github_user} "

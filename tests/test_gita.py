@@ -134,6 +134,14 @@ class GitaTestCase(unittest.TestCase):
         os.chdir(self.workdir)
         self.addCleanup(lambda: os.chdir(previous))
 
+        previous_secrets = set(gita._SECRETS)
+        gita._SECRETS.clear()
+        self.addCleanup(lambda: (gita._SECRETS.clear(), gita._SECRETS.update(previous_secrets)))
+
+        self.ssh_rewrite_patch = patch.object(gita, "configure_git_ssh_rewrite")
+        self.ssh_rewrite = self.ssh_rewrite_patch.start()
+        self.addCleanup(self.ssh_rewrite_patch.stop)
+
         self.config = {
             "url": "http://gitea.test/",
             "owner": "SilentDev",
@@ -180,6 +188,49 @@ class SetupTests(GitaTestCase):
         self.assertNotIn("github_user", config)
         self.assertIn("GitHub account skipped", out)
         self.assertIn("gita setup --github", out)
+        self.ssh_rewrite.assert_called_once_with("http://gitea.test", "home-gitea")
+
+    def test_setup_keeps_existing_gitea_values_on_empty_input(self) -> None:
+        self.write_config(
+            url="http://gitea.test",
+            owner="Alice",
+            ssh_host="home-gitea",
+            token="saved-token-123",
+            github_user="Octocat",
+            github_token="gh-token-789",
+        )
+        original = json.loads(self.config_path.read_text(encoding="utf-8"))
+        with (
+            patch("builtins.input", side_effect=["", "", "", "", ""]),
+            patch("getpass.getpass", return_value=""),
+            patch("gita.GiteaClient", autospec=True) as client_mock,
+        ):
+            client_mock.return_value.get_user.return_value = {"login": "Alice"}
+            code, out, err = self.run_cli(["setup"])
+
+        self.assertEqual(code, 0, err)
+        config = json.loads(self.config_path.read_text(encoding="utf-8"))
+        self.assertEqual(config, original)
+        client_mock.assert_called_once_with("http://gitea.test", "saved-token-123")
+        self.assertIn("Current Gitea token: configured (hidden).", out)
+        self.assertIn("Press Enter to keep it", out)
+        self.assertNotIn("saved-token-123", out + err)
+        self.ssh_rewrite.assert_called_once_with("http://gitea.test", "home-gitea")
+
+    def test_setup_replaces_gitea_token_when_new_one_entered(self) -> None:
+        self.write_config(token="old-token-123")
+        with (
+            patch("builtins.input", side_effect=["", "", "", ""]),
+            patch("getpass.getpass", return_value="new-token-456"),
+            patch("gita.GiteaClient", autospec=True) as client_mock,
+        ):
+            client_mock.return_value.get_user.return_value = {"login": "SilentDev"}
+            code, _, err = self.run_cli(["setup"])
+
+        self.assertEqual(code, 0, err)
+        config = json.loads(self.config_path.read_text(encoding="utf-8"))
+        self.assertEqual(config["token"], "new-token-456")
+        client_mock.assert_called_once_with("http://gitea.test", "new-token-456")
 
     def test_setup_can_store_github_username(self) -> None:
         with (
@@ -260,6 +311,77 @@ class SetupTests(GitaTestCase):
         code, _, err = self.run_cli(["list"])
         self.assertEqual(code, 1)
         self.assertIn("gita setup", err)
+
+
+class GitSshRewriteTests(unittest.TestCase):
+    def test_adds_global_insteadof_for_both_schemes(self) -> None:
+        calls: list[list[str]] = []
+
+        def fake(args, check: bool = True, cwd=None):
+            calls.append(list(args))
+            if args[:3] == ["config", "--global", "--get-all"]:
+                return completed(args, 1, "", "")
+            return completed(args, 0, "")
+
+        with patch.object(gita, "git", side_effect=fake):
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                gita.configure_git_ssh_rewrite("http://192.168.1.85:30008", "gitea")
+
+        self.assertEqual(
+            calls,
+            [
+                ["config", "--global", "--get-all", "url.gitea:.insteadOf"],
+                [
+                    "config",
+                    "--global",
+                    "--add",
+                    "url.gitea:.insteadOf",
+                    "http://192.168.1.85:30008/",
+                ],
+                [
+                    "config",
+                    "--global",
+                    "--add",
+                    "url.gitea:.insteadOf",
+                    "https://192.168.1.85:30008/",
+                ],
+            ],
+        )
+        self.assertIn("http://192.168.1.85:30008/", out.getvalue())
+        self.assertIn("gitea:", out.getvalue())
+        self.assertEqual(err.getvalue(), "")
+
+    def test_existing_rule_is_not_duplicated(self) -> None:
+        calls: list[list[str]] = []
+        existing = "http://gitea.test/\nhttps://gitea.test/\n"
+
+        def fake(args, check: bool = True, cwd=None):
+            calls.append(list(args))
+            return completed(args, 0, existing if "--get-all" in args else "")
+
+        with patch.object(gita, "git", side_effect=fake):
+            out, _ = io.StringIO(), io.StringIO()
+            with redirect_stdout(out):
+                gita.configure_git_ssh_rewrite("http://gitea.test", "gitea")
+
+        self.assertEqual(calls, [["config", "--global", "--get-all", "url.gitea:.insteadOf"]])
+        self.assertEqual(out.getvalue(), "")
+
+    def test_warns_when_git_config_fails(self) -> None:
+        def fake(args, check: bool = True, cwd=None):
+            if "--get-all" in args:
+                return completed(args, 1, "", "")
+            return completed(args, 1, "", "permission denied\n")
+
+        with patch.object(gita, "git", side_effect=fake):
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                gita.configure_git_ssh_rewrite("http://gitea.test", "gitea")
+
+        self.assertIn("Could not configure git SSH rewrite", err.getvalue())
+        self.assertIn("permission denied", err.getvalue())
+        self.assertEqual(out.getvalue(), "")
 
 
 class BranchTests(GitaTestCase):

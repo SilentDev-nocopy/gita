@@ -21,8 +21,12 @@ gita setup --github
 - Without `--github`: prompts for Gitea URL, owner, SSH host alias, Gitea token;
   verifies the Gitea connection; then optionally asks for GitHub username/token.
 - With `--github`: only updates GitHub username/token (keeps Gitea config).
-- Token input is hidden. Empty token input keeps the current token; `clear`
-  removes the saved GitHub token.
+- Token input is hidden. Empty input keeps an existing value (including the
+  Gitea token); type a new value to replace it, or `clear` at the GitHub token
+  prompt to remove the saved GitHub token.
+- Sets a global Git `insteadOf` rule via `git config --global` so the configured
+  Gitea HTTP(S) URLs resolve to `<SSH host alias>:` (SSH key auth, no password).
+  Idempotent; a failure only produces a warning.
 
 ## `gita init [NAME] [--to gitea|github|both] [--code]`
 

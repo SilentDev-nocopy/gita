@@ -59,8 +59,13 @@ Notes:
   `~/.config/gita/config.json` with `0600` permissions.
 - `gita setup --github` updates only the GitHub username/token and keeps Gitea
   settings unchanged.
-- Press Enter to keep an existing value; type `clear` (token prompt) to remove a
-  saved GitHub token.
+- Press Enter to keep an existing value (Gitea URL, owner, SSH host alias and
+  Gitea token, as well as GitHub username/token); type `clear` (GitHub token
+  prompt) to remove a saved GitHub token.
+- `gita setup` also configures a global Git `insteadOf` rule that rewrites the
+  configured Gitea HTTP(S) URLs to `<SSH host alias>:`, so every repository
+  pointing at that Gitea uses your SSH key instead of asking for a username and
+  password. Re-running `gita setup` updates this rule without duplicating it.
 - Config path can be overridden with `GITA_CONFIG=/path/to/config.json`.
 
 ### Token permissions

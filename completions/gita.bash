@@ -14,7 +14,7 @@ _gita_completions() {
         cword=$COMP_CWORD
     fi
 
-    local commands="setup init push pull commit stat clone list delete git-delete branch flag help"
+    local commands="setup init push pull commit stat clone full-check list delete git-delete branch flag help"
     local global_opts="-h --help"
 
     if [[ $cword -eq 1 ]]; then
@@ -51,7 +51,7 @@ _gita_completions() {
                 COMPREPLY=( $(compgen -W "show destination plugin -h --help" -- "$cur") )
             fi
             ;;
-        delete|git-delete|commit|pull|stat|clone|list|help)
+        delete|git-delete|commit|pull|stat|clone|full-check|list|help)
             COMPREPLY=( $(compgen -W "-h --help" -- "$cur") )
             ;;
         *)

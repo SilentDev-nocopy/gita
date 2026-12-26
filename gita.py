@@ -1299,14 +1299,14 @@ def record_last_push(branch: str, targets: list[str]) -> None:
         git(["config", "--local", "gita.lastPushAt", stamp], check=False)
 
 
-def read_last_push() -> dict[str, str]:
+def read_last_push(cwd: Path | None = None) -> dict[str, str]:
     out: dict[str, str] = {}
     for key, cfg in (
         ("branch", "gita.lastPushBranch"),
         ("targets", "gita.lastPushTargets"),
         ("at", "gita.lastPushAt"),
     ):
-        res = git(["config", "--local", "--get", cfg], check=False)
+        res = git(["config", "--local", "--get", cfg], check=False, cwd=cwd)
         if res.returncode == 0:
             val = (res.stdout or "").strip()
             if val:
@@ -1652,9 +1652,9 @@ def cmd_branch(args: argparse.Namespace, config_path: Path | None = None) -> Non
         raise GitaError(f"Branch does not exist: {name}")
 
 
-def cmd_status(_: argparse.Namespace, config_path: Path | None = None) -> None:
-    require_repo()
-    result = git(["status", "--porcelain", "-uall"])
+def repo_status_data(root: Path | None = None) -> dict[str, Any]:
+    cwd = root or Path.cwd()
+    result = git(["status", "--porcelain", "-uall"], cwd=cwd)
     files: list[str] = []
     for line in (result.stdout or "").splitlines():
         if len(line) < 4:
@@ -1663,19 +1663,53 @@ def cmd_status(_: argparse.Namespace, config_path: Path | None = None) -> None:
         if " -> " in name:
             name = name.split(" -> ", 1)[1]
         files.append(name)
-    info("\n".join(files) if files else "Working tree clean.")
 
-    commit = git(
+    branch_result = git(["rev-parse", "--abbrev-ref", "HEAD"], check=False, cwd=cwd)
+    branch = (branch_result.stdout or "").strip() if branch_result.returncode == 0 else "?"
+
+    commit_result = git(
         ["log", "-1", "--date=short", "--pretty=format:%s%n%ad"],
         check=False,
+        cwd=cwd,
     )
-    if commit.returncode == 0:
-        lines = (commit.stdout or "").splitlines()
+    last_commit = ""
+    if commit_result.returncode == 0:
+        lines = (commit_result.stdout or "").splitlines()
         if len(lines) >= 2 and lines[0].strip():
-            info(f"\nLast commit: {lines[0].strip()} ({lines[1].strip()})")
+            last_commit = f"{lines[0].strip()} ({lines[1].strip()})"
+
+    last_push = read_last_push(cwd=cwd)
+    upstream = ""
+    if not last_push:
+        upstream_result = git(
+            ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
+            check=False,
+            cwd=cwd,
+        )
+        if upstream_result.returncode == 0:
+            upstream = (upstream_result.stdout or "").strip()
+
+    return {
+        "branch": branch,
+        "files": files,
+        "clean": len(files) == 0,
+        "last_commit": last_commit,
+        "last_push": last_push,
+        "upstream": upstream,
+    }
+
+
+def cmd_status(_: argparse.Namespace, config_path: Path | None = None) -> None:
+    require_repo()
+    data = repo_status_data(repo_root())
+    files = data["files"]
+    info("\n".join(files) if files else "Working tree clean.")
+
+    if data["last_commit"]:
+        info(f"\nLast commit: {data['last_commit']}")
 
     # Last push info (recorded by gita push)
-    last = read_last_push()
+    last = data["last_push"]
     if last:
         targets = last.get("targets", "?")
         # normalize display
@@ -1689,9 +1723,8 @@ def cmd_status(_: argparse.Namespace, config_path: Path | None = None) -> None:
         info(msg)
     else:
         # Fallback: show upstream branch if known
-        upstream = git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], check=False)
-        if upstream.returncode == 0 and upstream.stdout.strip():
-            info(f"\nLast push: unknown (upstream: {upstream.stdout.strip()})")
+        if data["upstream"]:
+            info(f"\nLast push: unknown (upstream: {data['upstream']})")
         else:
             info("\nLast push: unknown (no gita push recorded yet)")
 
@@ -1711,6 +1744,151 @@ def cmd_clone(args: argparse.Namespace, config_path: Path | None = None) -> None
         raise GitaError(f"Directory {target} already exists; nothing will be overwritten.")
     git(["clone", remote, str(target)])
     success(f"Repository cloned: {target}")
+
+
+def _is_git_repo(path: Path) -> bool:
+    result = git(["rev-parse", "--is-inside-work-tree"], check=False, cwd=path)
+    return result.returncode == 0 and result.stdout.strip() == "true"
+
+
+def collect_project_repos(base_dir: Path) -> list[Path]:
+    repos: list[Path] = []
+    try:
+        entries = sorted(base_dir.iterdir(), key=lambda p: p.name.lower())
+    except OSError as exc:
+        raise GitaError(f"Could not read directory {base_dir}: {exc}") from None
+    for entry in entries:
+        if not entry.is_dir() or entry.name.startswith("."):
+            continue
+        if _is_git_repo(entry):
+            repos.append(entry)
+    return repos
+
+
+def _format_push_hint(data: dict[str, Any]) -> str:
+    last = data.get("last_push") or {}
+    if last:
+        targets = last.get("targets", "?")
+        parts = [p.strip() for p in targets.replace("+", ",").split(",") if p.strip()]
+        pretty = " + ".join(parts) if parts else targets
+        branch = last.get("branch", "?")
+        when = last.get("at")
+        suffix = f", {when}" if when else ""
+        return f"last push: {pretty} ({branch}{suffix})"
+    upstream = data.get("upstream") or ""
+    if upstream:
+        return f"upstream: {upstream}"
+    return "last push: unknown"
+
+
+def cmd_full_check(args: argparse.Namespace, config_path: Path | None = None) -> None:
+    base_arg = getattr(args, "path", None)
+    if base_arg:
+        base_dir = Path(base_arg).expanduser().resolve()
+    else:
+        default = Path.home() / "Projects"
+        base_dir = default if default.is_dir() else Path.cwd()
+    if not base_dir.is_dir():
+        raise GitaError(f"Directory not found: {base_dir}")
+
+    repos = collect_project_repos(base_dir)
+    if not repos:
+        info(f"No Git repositories found in: {base_dir}")
+        return
+
+    info(f"Checking {len(repos)} repositories in: {base_dir}\n")
+
+    clean: list[tuple[Path, dict[str, Any]]] = []
+    dirty: list[tuple[Path, dict[str, Any]]] = []
+    failed: list[tuple[Path, str]] = []
+
+    for repo in repos:
+        try:
+            data = repo_status_data(repo)
+        except Exception as exc:  # show per-repo failure, continue scan
+            failed.append((repo, sanitize(str(exc))))
+            continue
+        (clean if data["clean"] else dirty).append((repo, data))
+
+    if clean:
+        info("Clean:")
+        for repo, data in clean:
+            branch = data.get("branch", "?")
+            print(paint(f"  [OK] {repo.name}", "green", sys.stdout) + f"  ({branch})")
+        print()
+
+    if dirty:
+        info("Changed:")
+        for i, (repo, data) in enumerate(dirty, start=1):
+            branch = data.get("branch", "?")
+            files = data["files"]
+            print(paint(f"  [!!] {i}) {repo.name}", "yellow", sys.stdout) + f"  ({branch}, {len(files)} changed)")
+            for name in files[:20]:
+                print(f"       - {name}")
+            if len(files) > 20:
+                print(f"       ... and {len(files) - 20} more")
+            print(f"       {_format_push_hint(data)}")
+        print()
+
+    if failed:
+        info("Errors:")
+        for repo, message in failed:
+            print(paint(f"  [XX] {repo.name}", "red", sys.stdout) + f"  {message}")
+        print()
+
+    info(
+        f"Summary: {len(clean)} clean, {len(dirty)} changed, {len(failed)} errors."
+    )
+
+    if not dirty:
+        return
+
+    print()
+    info("Push options for changed repositories:")
+    info("  Enter a number to push that repo")
+    info("  'a' to go through all changed repos")
+    info("  Enter to skip")
+    try:
+        choice = input("Choice: ").strip().lower()
+    except EOFError:
+        info("\nNo push selected.")
+        return
+
+    if not choice:
+        info("No push selected.")
+        return
+
+    selected: list[tuple[Path, dict[str, Any]]] = []
+    if choice == "a":
+        selected = list(dirty)
+    elif choice.isdigit():
+        idx = int(choice) - 1
+        # number refers to changed repos list in display order (1-based)
+        if idx < 0 or idx >= len(dirty):
+            raise GitaError("Invalid selection.")
+        selected = [dirty[idx]]
+    else:
+        # allow repo name
+        match = [(p, d) for p, d in dirty if p.name.lower() == choice]
+        if not match:
+            raise GitaError("Invalid selection. Use a number, repo name, 'a', or Enter.")
+        selected = match
+
+    original_cwd = Path.cwd()
+    for repo, _data in selected:
+        print()
+        info(f"=== Push: {repo.name} ===")
+        try:
+            os.chdir(repo)
+            push_args = argparse.Namespace(to=None, no_au_gitignore=False, branch=None)
+            cmd_push(push_args, config_path=config_path)
+        except GitaError as exc:
+            error(str(exc))
+        except (KeyboardInterrupt, EOFError):
+            error("Push cancelled.")
+            break
+        finally:
+            os.chdir(original_cwd)
 
 
 def cmd_list(_: argparse.Namespace, config_path: Path | None = None) -> None:
@@ -1905,6 +2083,15 @@ def build_parser() -> argparse.ArgumentParser:
     clone_parser.add_argument(
         "repository", help="Repository name on Gitea, or a full HTTPS/SSH git URL"
     )
+    full_check_parser = subparsers.add_parser(
+        "full-check",
+        help="Check all project repos and optionally push changed ones",
+    )
+    full_check_parser.add_argument(
+        "path",
+        nargs="?",
+        help="Directory containing project repos (default: ~/Projects if present, else current dir)",
+    )
     subparsers.add_parser("list", help="List repositories on Gitea")
     delete_parser = subparsers.add_parser(
         "delete", help="Delete a repository from Gitea/GitHub (remote only)"
@@ -1966,6 +2153,7 @@ COMMANDS = {
     "commit": cmd_commit,
     "stat": cmd_status,
     "clone": cmd_clone,
+    "full-check": cmd_full_check,
     "list": cmd_list,
     "delete": cmd_delete,
     "git-delete": cmd_git_delete,

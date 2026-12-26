@@ -10,6 +10,7 @@ _gita() {
     'commit:Commit without pushing'
     'stat:List changed files and show the last commit'
     'clone:Clone a repository over SSH'
+    'full-check:Check all project repos and optionally push changed ones'
     'list:List repositories on Gitea'
     'delete:Delete a repository from Gitea/GitHub (remote only)'
     'git-delete:Delete local .git folder (makes project non-git)'
@@ -61,7 +62,7 @@ _gita() {
             '3:option:(on off)' \
             '(-h --help)'{-h,--help}'[Show help message and exit]'
           ;;
-        commit|clone)
+        commit|clone|full-check)
           _arguments '(-h --help)'{-h,--help}'[Show help message and exit]' '1:argument:'
           ;;
         *)

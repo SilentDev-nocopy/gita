@@ -109,6 +109,21 @@ gita clone git@github.com:user/repo.git
 - Name form uses configured Gitea SSH host/owner (`ssh_host:owner/name.git`).
 - Full git URL form is passed to `git clone` as-is.
 
+## `gita full-check [PATH]`
+
+Checks all Git repositories in a projects directory and groups the results.
+
+```bash
+gita full-check
+gita full-check ~/Projects
+```
+
+- Default path: `~/Projects` (if it exists), otherwise the current directory.
+- Scans immediate subdirectories that are Git repositories.
+- Shows clean repos with `[OK]` and changed repos with `[!!]` (including changed file names).
+- For changed repos, offers an interactive push: select a number, a repo name, `a` for all, or Enter to skip.
+- Selected pushes run through the normal `gita push` flow (commit prompt / target selection as usual).
+
 ## `gita list`
 
 Lists repositories owned by the configured Gitea owner.

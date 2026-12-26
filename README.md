@@ -98,6 +98,7 @@ See [docs/CONFIG.md](docs/CONFIG.md) for details and troubleshooting.
 | `gita commit "MESSAGE"` | `git add -A` + commit (no push) |
 | `gita stat` | Show changed files + last commit; also shows last recorded push |
 | `gita clone <name-or-url>` | Clone by Gitea repo name (SSH via config) or by full git URL |
+| `gita full-check [PATH]` | Check all Git repos in a projects directory and optionally push changed ones (default: `~/Projects` if present, else current dir) |
 | `gita list` | List configured Gitea owner's repositories (public/private) |
 | `gita delete [name]` | Delete remote repo on Gitea/GitHub (interactive, confirmed) |
 | `gita git-delete` | Delete local `.git` folder (turn project into a normal folder) |
@@ -134,12 +135,20 @@ For command details and examples, see [docs/COMMANDS.md](docs/COMMANDS.md).
 ## Tab completion
 
 Static completions are in `completions/` (commands/flags; no dynamic repo-name
-lookup).
+lookup), plus directory completion for `gita full-check [PATH]`:
 
 - Bash: installed by `./install.sh` to
   `~/.local/share/bash-completion/completions/gita`
 - Zsh: `source /path/to/gita/completions/gita.zsh`
 - Fish: `source /path/to/gita/completions/gita.fish`
+
+For `gita full-check`, pressing Tab starts directory completion from your home
+folder (`~/`), so you can autocomplete the path to any directory:
+
+```bash
+gita full-check <Tab>          # offers ~/... directories
+gita full-check ~/Pro<Tab>     # completes to ~/Projects/
+```
 
 ## Colors
 

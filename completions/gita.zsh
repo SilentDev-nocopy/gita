@@ -1,5 +1,13 @@
 #compdef gita
 
+_gita_full_check_dir() {
+  # Start directory completion from the user's home folder when no path is typed.
+  if [[ -z "$PREFIX" ]]; then
+    PREFIX="~/"
+  fi
+  _files -/
+}
+
 _gita() {
   local -a commands
   commands=(
@@ -62,7 +70,12 @@ _gita() {
             '3:option:(on off)' \
             '(-h --help)'{-h,--help}'[Show help message and exit]'
           ;;
-        commit|clone|full-check)
+        full-check)
+          _arguments \
+            '(-h --help)'{-h,--help}'[Show help message and exit]' \
+            '1:projects directory:_gita_full_check_dir'
+          ;;
+        commit|clone)
           _arguments '(-h --help)'{-h,--help}'[Show help message and exit]' '1:argument:'
           ;;
         *)

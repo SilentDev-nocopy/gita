@@ -10,6 +10,14 @@ function __fish_gita_using_command
     test (count $cmd) -ge 2; and test "$cmd[2]" = "$argv[1]"
 end
 
+function __fish_gita_full_check_dirs
+    set -l token (commandline -ct)
+    if test -z "$token"
+        set token "$HOME/"
+    end
+    __fish_complete_directories "$token"
+end
+
 complete -c gita -f
 complete -c gita -n '__fish_gita_needs_command' -s h -l help -d 'Show help message and exit'
 complete -c gita -n '__fish_gita_needs_command' -a setup -d 'Configure Gita (Gitea URL, owner, SSH alias, token, optional GitHub user)'
@@ -19,7 +27,6 @@ complete -c gita -n '__fish_gita_needs_command' -a pull -d 'Pull changes from or
 complete -c gita -n '__fish_gita_needs_command' -a commit -d 'Commit without pushing'
 complete -c gita -n '__fish_gita_needs_command' -a stat -d 'List changed files and show the last commit'
 complete -c gita -n '__fish_gita_needs_command' -a clone -d 'Clone a repository over SSH'
-complete -c gita -n '__fish_gita_needs_command' -a full-check -d 'Check all project repos and optionally push changed ones'
 complete -c gita -n '__fish_gita_needs_command' -a full-check -d 'Check all project repos and optionally push changed ones'
 complete -c gita -n '__fish_gita_needs_command' -a list -d 'List repositories on Gitea'
 complete -c gita -n '__fish_gita_needs_command' -a delete -d 'Delete a repository from Gitea/GitHub (remote only)'
@@ -45,7 +52,7 @@ complete -c gita -n '__fish_gita_using_command commit' -s h -l help -d 'Show hel
 complete -c gita -n '__fish_gita_using_command pull' -s h -l help -d 'Show help message and exit'
 complete -c gita -n '__fish_gita_using_command stat' -s h -l help -d 'Show help message and exit'
 complete -c gita -n '__fish_gita_using_command clone' -s h -l help -d 'Show help message and exit'
-complete -c gita -n '__fish_gita_using_command full-check' -s h -l help -d 'Show help message and exit'
+complete -c gita -n '__fish_gita_using_command full-check' -r -f -a '(__fish_gita_full_check_dirs)' -d 'Projects directory'
 complete -c gita -n '__fish_gita_using_command full-check' -s h -l help -d 'Show help message and exit'
 complete -c gita -n '__fish_gita_using_command list' -s h -l help -d 'Show help message and exit'
 complete -c gita -n '__fish_gita_using_command delete' -s h -l help -d 'Show help message and exit'

@@ -51,7 +51,23 @@ _gita_completions() {
                 COMPREPLY=( $(compgen -W "show destination plugin -h --help" -- "$cur") )
             fi
             ;;
-        delete|git-delete|commit|pull|stat|clone|full-check|list|help)
+        full-check)
+            # Directory completion for [PATH], starting from the home folder.
+            if [[ "$cur" == -* ]]; then
+                COMPREPLY=( $(compgen -W "-h --help" -- "$cur") )
+                return
+            fi
+            local dir_prefix="$cur"
+            if [[ -z "$cur" || "$cur" == "~" ]]; then
+                dir_prefix="~/"
+            fi
+            COMPREPLY=()
+            while IFS= read -r dir; do
+                COMPREPLY+=("$dir")
+            done < <(compgen -d -- "$dir_prefix")
+            compopt -o nospace 2>/dev/null || true
+            ;;
+        delete|git-delete|commit|pull|stat|clone|list|help)
             COMPREPLY=( $(compgen -W "-h --help" -- "$cur") )
             ;;
         *)

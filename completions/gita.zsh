@@ -65,7 +65,7 @@ _gita() {
           ;;
         flag)
           _arguments \
-            '1:action:(show destination plugin)' \
+            '1:action:(show destination plugin saved forget)' \
             '2:value:(onlygitea onlygit both auto-gitignore)' \
             '3:option:(on off)' \
             '(-h --help)'{-h,--help}'[Show help message and exit]'

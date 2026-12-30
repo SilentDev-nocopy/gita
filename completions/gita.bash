@@ -48,7 +48,7 @@ _gita_completions() {
             elif [[ "$prev" == "auto-gitignore" ]]; then
                 COMPREPLY=( $(compgen -W "on off" -- "$cur") )
             else
-                COMPREPLY=( $(compgen -W "show destination plugin -h --help" -- "$cur") )
+                COMPREPLY=( $(compgen -W "show destination plugin saved forget -h --help" -- "$cur") )
             fi
             ;;
         full-check)

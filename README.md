@@ -96,16 +96,18 @@ See [docs/CONFIG.md](docs/CONFIG.md) for details and troubleshooting.
 | `gita push [--to gitea\|github\|both] [--no-au-gitignore]` | `git add -A`, ask for commit message (if needed), push to selected target(s) |
 | `gita pull` | `git pull` from `origin` |
 | `gita commit "MESSAGE"` | `git add -A` + commit (no push) |
-| `gita stat` | Show changed files + last commit; also shows last recorded push |
+| `gita stat` | Show changed files, last commit, last recorded push and destination |
 | `gita clone <name-or-url>` | Clone by Gitea repo name (SSH via config) or by full git URL |
 | `gita full-check [PATH]` | Check all Git repos in a projects directory and optionally push changed ones (default: `~/Projects` if present, else current dir) |
 | `gita list` | List configured Gitea owner's repositories (public/private) |
 | `gita delete [name]` | Delete remote repo on Gitea/GitHub (interactive, confirmed) |
 | `gita git-delete` | Delete local `.git` folder (turn project into a normal folder) |
 | `gita branch [add\|remove\|switch\|list] [NAME]` | Manage local branches (remove also tries remotes) |
-| `gita flag show` | Show per-repo push destination and plugin settings |
+| `gita flag show` | Show per-repo push destination, plugin settings and saved last push |
 | `gita flag destination onlygitea\|onlygit\|both` | Set push destination (default: `both`) |
 | `gita flag plugin auto-gitignore [on\|off]` | Enable/disable auto `.gitignore` plugin (default: `on`) |
+| `gita flag saved` | List saved per-repo settings across all repos |
+| `gita flag forget [NAME]` | Remove saved settings for a repo (when it no longer exists anywhere) |
 | `gita help` | Show help (`gita --help` also works) |
 
 For command details and examples, see [docs/COMMANDS.md](docs/COMMANDS.md).
@@ -119,9 +121,17 @@ For command details and examples, see [docs/COMMANDS.md](docs/COMMANDS.md).
 - **`push` targets:** interactive choices are Gitea / GitHub / Both. GitHub push
   URL comes from an existing `origin` GitHub push URL (if present) or from the
   configured GitHub username (`git@github.com:<user>/<repo>.git`).
-- **Flags (`gita flag`):** per-repo settings stored in local git config.
+- **Flags (`gita flag`):** per-repo settings stored both in local git config and
+  durably in `~/.config/gita/repos.json` (override with `GITA_REPOS_CONFIG`),
+  keyed by repository name.
   - `destination`: `onlygitea` / `onlygit` / `both` (default `both`).
   - `plugin auto-gitignore`: `on` / `off` (default `on`).
+  - The saved profile also records the last `gita push` (branch, targets, time),
+    so after local deletion and re-clone `gita stat` and `gita flag show` show
+    the last push and the active destination without re-setting anything.
+  - Settings are restored on any gita command inside the repo; they are kept
+    through `gita git-delete` and only removed by `gita delete` once the repo
+    is deleted from all configured remotes, or by `gita flag forget [NAME]`.
 - **Auto `.gitignore`:** on every `push`, gita appends missing common junk/cache
   patterns (from `ignore_patterns.txt`) and untracks already-tracked matching
   files before staging. Use `--no-au-gitignore` for a single push, or

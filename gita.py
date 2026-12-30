@@ -202,6 +202,214 @@ def save_config(path: Path, config: dict[str, str]) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Persistent per-repo settings (survive local deletion / re-clone)
+# ---------------------------------------------------------------------------
+
+REPOS_CONFIG_PATH = Path.home() / ".config" / "gita" / "repos.json"
+REPOS_CONFIG_ENV = "GITA_REPOS_CONFIG"
+SAVED_DESTINATION_KEY = "destination"
+SAVED_AUTO_GITIGNORE_KEY = "auto-gitignore"
+SAVED_LAST_PUSH_KEY = "last_push"
+LAST_PUSH_BRANCH_KEY = "gita.lastPushBranch"
+LAST_PUSH_TARGETS_KEY = "gita.lastPushTargets"
+LAST_PUSH_AT_KEY = "gita.lastPushAt"
+_UNSET = object()
+
+
+def get_repos_config_path() -> Path:
+    """Location of saved per-repo settings; can be overridden for tests/setups."""
+    override = os.environ.get(REPOS_CONFIG_ENV)
+    return Path(override) if override else REPOS_CONFIG_PATH
+
+
+def load_repos_config(path: Path | None = None) -> dict[str, dict[str, Any]]:
+    """Read saved per-repo profiles. Missing/corrupt file yields an empty map."""
+    path = path or get_repos_config_path()
+    if not path.is_file():
+        return {}
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        warn(f"Could not read saved repo settings at {path}; starting fresh.")
+        return {}
+    if not isinstance(data, dict):
+        warn(f"Saved repo settings at {path} have an invalid format; starting fresh.")
+        return {}
+    return {
+        str(name).strip().lower(): dict(entry)
+        for name, entry in data.items()
+        if isinstance(entry, dict)
+    }
+
+
+def save_repos_config(data: dict[str, dict[str, Any]], path: Path | None = None) -> None:
+    path = path or get_repos_config_path()
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    content = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            os.fchmod(handle.fileno(), 0o600)
+            handle.write(content)
+    except OSError as exc:
+        raise GitaError(f"Could not save per-repo settings: {exc}") from None
+
+
+def remember_repo_settings(
+    *,
+    key: str | None = None,
+    destination: str | None | object = _UNSET,
+    no_au_gitignore: bool | object = _UNSET,
+    last_push: dict[str, str] | None | object = _UNSET,
+) -> None:
+    """Persist user flags and last-push metadata for a repository."""
+    repo_key = (key or repo_settings_key()).strip().lower()
+    if not repo_key or repo_key == ".":
+        return
+    data = load_repos_config()
+    profile = dict(data.get(repo_key, {}))
+
+    if destination is not _UNSET:
+        if destination in ("gitea", "github"):
+            profile[SAVED_DESTINATION_KEY] = destination
+        else:
+            profile.pop(SAVED_DESTINATION_KEY, None)
+    if no_au_gitignore is not _UNSET:
+        if no_au_gitignore:
+            profile[SAVED_AUTO_GITIGNORE_KEY] = False
+        else:
+            profile.pop(SAVED_AUTO_GITIGNORE_KEY, None)
+    if last_push is not _UNSET:
+        if isinstance(last_push, dict) and last_push:
+            profile[SAVED_LAST_PUSH_KEY] = dict(last_push)
+        else:
+            profile.pop(SAVED_LAST_PUSH_KEY, None)
+
+    if profile:
+        data[repo_key] = profile
+    else:
+        data.pop(repo_key, None)
+    try:
+        save_repos_config(data)
+    except GitaError as exc:
+        warn(str(exc))
+
+
+def forget_repo_settings(name: str) -> bool:
+    """Remove saved settings for a repository (called only once it is gone everywhere)."""
+    key = name.strip().lower()
+    if not key or key == ".":
+        return False
+    data = load_repos_config()
+    if key not in data:
+        return False
+    data.pop(key)
+    try:
+        save_repos_config(data)
+    except GitaError as exc:
+        warn(str(exc))
+        return False
+    return True
+
+
+def repo_settings_key(root: Path | None = None) -> str:
+    """Stable, lowercase key for a repository, based on its origin URL or folder name."""
+    root = root or repo_root()
+    try:
+        origin = require_origin(cwd=root)
+    except GitaError:
+        origin = ""
+    if origin:
+        try:
+            return repo_name_from_url(origin).lower()
+        except GitaError:
+            pass
+    return root.name.lower() or "unknown"
+
+
+def _local_git_value(key: str, cwd: Path | None = None) -> str | None:
+    result = git(["config", "--local", "--get", key], check=False, cwd=cwd)
+    if result.returncode != 0:
+        return None
+    value = (result.stdout or "").strip()
+    return value or None
+
+
+def _looks_like_timestamp(value: str) -> bool:
+    return len(value) >= 10 and value[4:5] == "-" and value[7:8] == "-"
+
+
+def _local_settings_profile(cwd: Path | None = None) -> dict[str, Any]:
+    """Build a saved profile from existing local-only git config values."""
+    profile: dict[str, Any] = {}
+    destination = _local_git_value(PUSH_RESTRICTION_KEY, cwd=cwd)
+    if destination in ("gitea", "github"):
+        profile[SAVED_DESTINATION_KEY] = destination
+    no_au = _local_git_value(NO_AU_GITIGNORE_KEY, cwd=cwd)
+    if no_au and no_au.lower() in ("true", "1", "yes", "on"):
+        profile[SAVED_AUTO_GITIGNORE_KEY] = False
+    branch = _local_git_value(LAST_PUSH_BRANCH_KEY, cwd=cwd) or ""
+    targets = _local_git_value(LAST_PUSH_TARGETS_KEY, cwd=cwd) or ""
+    at = _local_git_value(LAST_PUSH_AT_KEY, cwd=cwd) or ""
+    if _looks_like_timestamp(at) and (branch or targets):
+        profile[SAVED_LAST_PUSH_KEY] = {"branch": branch, "targets": targets, "at": at}
+    return profile
+
+
+def apply_saved_repo_settings(root: Path | None = None) -> None:
+    """Fill missing local git config keys from the saved profile, or migrate local-only ones."""
+    cwd = root or repo_root()
+    key = repo_settings_key(cwd)
+    data = load_repos_config()
+    if key not in data:
+        migrated = _local_settings_profile(cwd=cwd)
+        if migrated:
+            data[key] = migrated
+            try:
+                save_repos_config(data)
+            except GitaError as exc:
+                warn(str(exc))
+        return
+
+    profile = data[key]
+    destination = profile.get(SAVED_DESTINATION_KEY)
+    if destination in ("gitea", "github") and _local_git_value(PUSH_RESTRICTION_KEY, cwd=cwd) is None:
+        set_push_restriction(destination, cwd=cwd)
+    if profile.get(SAVED_AUTO_GITIGNORE_KEY) is False and _local_git_value(NO_AU_GITIGNORE_KEY, cwd=cwd) is None:
+        set_no_au_gitignore(True, cwd=cwd)
+
+    last = profile.get(SAVED_LAST_PUSH_KEY)
+    if isinstance(last, dict):
+        for cfg_key, field in (
+            (LAST_PUSH_BRANCH_KEY, "branch"),
+            (LAST_PUSH_TARGETS_KEY, "targets"),
+            (LAST_PUSH_AT_KEY, "at"),
+        ):
+            value = last.get(field)
+            if isinstance(value, str) and value and _local_git_value(cfg_key, cwd=cwd) is None:
+                git(["config", "--local", cfg_key, value], check=False, cwd=cwd)
+
+
+def format_saved_profile(profile: dict[str, Any]) -> str:
+    parts: list[str] = []
+    destination = profile.get(SAVED_DESTINATION_KEY)
+    if destination in ("gitea", "github"):
+        parts.append(f"destination: {push_restriction_label(destination)}")
+    if profile.get(SAVED_AUTO_GITIGNORE_KEY) is False:
+        parts.append("auto-gitignore: disabled")
+    last = profile.get(SAVED_LAST_PUSH_KEY)
+    if isinstance(last, dict):
+        targets = str(last.get("targets", "")).replace("+", ",")
+        branch = str(last.get("branch", ""))
+        at = str(last.get("at", ""))
+        details = ", ".join(part for part in (targets, branch, at) if part)
+        if details:
+            parts.append(f"last push: {details}")
+    return "; ".join(parts) or "(no non-default settings)"
+
+
+# ---------------------------------------------------------------------------
 # Gitea API
 # ---------------------------------------------------------------------------
 
@@ -464,10 +672,11 @@ def require_repo() -> None:
     result = git(["rev-parse", "--is-inside-work-tree"], check=False)
     if result.returncode != 0 or result.stdout.strip() != "true":
         raise GitaError("The current directory is not a Git repository. Run: gita init")
+    apply_saved_repo_settings()
 
 
-def require_origin() -> str:
-    result = git(["remote", "get-url", "origin"], check=False)
+def require_origin(cwd: Path | None = None) -> str:
+    result = git(["remote", "get-url", "origin"], check=False, cwd=cwd)
     if result.returncode != 0:
         raise GitaError(
             "There is no 'origin' remote. Run: gita init <repository_name>"
@@ -665,11 +874,11 @@ def get_push_restriction() -> str | None:
     return value if value in ("gitea", "github") else None
 
 
-def set_push_restriction(value: str | None) -> None:
+def set_push_restriction(value: str | None, *, cwd: Path | None = None) -> None:
     if value is None:
-        git(["config", "--local", "--unset-all", PUSH_RESTRICTION_KEY], check=False)
+        git(["config", "--local", "--unset-all", PUSH_RESTRICTION_KEY], check=False, cwd=cwd)
         return
-    git(["config", "--local", PUSH_RESTRICTION_KEY, value])
+    git(["config", "--local", PUSH_RESTRICTION_KEY, value], cwd=cwd)
 
 
 def get_no_au_gitignore() -> bool:
@@ -680,11 +889,11 @@ def get_no_au_gitignore() -> bool:
     return value in ("true", "1", "yes", "on")
 
 
-def set_no_au_gitignore(enabled: bool | None) -> None:
+def set_no_au_gitignore(enabled: bool | None, *, cwd: Path | None = None) -> None:
     if not enabled:
-        git(["config", "--local", "--unset-all", NO_AU_GITIGNORE_KEY], check=False)
+        git(["config", "--local", "--unset-all", NO_AU_GITIGNORE_KEY], check=False, cwd=cwd)
         return
-    git(["config", "--local", NO_AU_GITIGNORE_KEY, "true"])
+    git(["config", "--local", NO_AU_GITIGNORE_KEY, "true"], cwd=cwd)
 
 
 def choose_push_target(args: argparse.Namespace, restriction: str | None = None) -> str:
@@ -1281,6 +1490,8 @@ def cmd_init(args: argparse.Namespace, config_path: Path | None = None) -> None:
     if target == "both" and github_url is None:
         warn("Gitea/local setup completed, but GitHub setup failed or was skipped.")
 
+    apply_saved_repo_settings(repo_root())
+
     if args.code:
         open_in_vscode()
 
@@ -1288,23 +1499,27 @@ def cmd_init(args: argparse.Namespace, config_path: Path | None = None) -> None:
 def record_last_push(branch: str, targets: list[str]) -> None:
     if not targets:
         return
-    # local-only metadata for `gita stat`
-    git(["config", "--local", "gita.lastPushBranch", branch], check=False)
-    git(["config", "--local", "gita.lastPushTargets", ",".join(targets)], check=False)
-    git(["config", "--local", "gita.lastPushAt", ""], check=False)
+    # local metadata for `gita stat` (also saved across local deletion / re-clone)
+    target_text = ",".join(targets)
+    git(["config", "--local", LAST_PUSH_BRANCH_KEY, branch], check=False)
+    git(["config", "--local", LAST_PUSH_TARGETS_KEY, target_text], check=False)
+    git(["config", "--local", LAST_PUSH_AT_KEY, ""], check=False)
     # store a simple timestamp without importing datetime in awkward ways
     ts = subprocess.run(["date", "+%Y-%m-%d %H:%M:%S %Z"], text=True, capture_output=True, check=False)
     stamp = (ts.stdout or "").strip()
     if stamp:
-        git(["config", "--local", "gita.lastPushAt", stamp], check=False)
+        git(["config", "--local", LAST_PUSH_AT_KEY, stamp], check=False)
+    remember_repo_settings(
+        last_push={"branch": branch, "targets": target_text, "at": stamp}
+    )
 
 
 def read_last_push(cwd: Path | None = None) -> dict[str, str]:
     out: dict[str, str] = {}
     for key, cfg in (
-        ("branch", "gita.lastPushBranch"),
-        ("targets", "gita.lastPushTargets"),
-        ("at", "gita.lastPushAt"),
+        ("branch", LAST_PUSH_BRANCH_KEY),
+        ("targets", LAST_PUSH_TARGETS_KEY),
+        ("at", LAST_PUSH_AT_KEY),
     ):
         res = git(["config", "--local", "--get", cfg], check=False, cwd=cwd)
         if res.returncode == 0:
@@ -1470,9 +1685,32 @@ def cmd_commit(args: argparse.Namespace, config_path: Path | None = None) -> Non
 
 
 def cmd_flag(args: argparse.Namespace, config_path: Path | None = None) -> None:
-    require_repo()
     action = (getattr(args, "action", None) or "show").lower()
     value = (getattr(args, "value", None) or "").lower()
+
+    if action == "saved":
+        data = load_repos_config()
+        if not data:
+            info("No saved repo settings.")
+            return
+        info("Saved repo settings:")
+        for name in sorted(data):
+            info(f"  {name}: {format_saved_profile(data[name])}")
+        return
+
+    if action == "forget":
+        if value:
+            key = value.strip().lower()
+        else:
+            require_repo()
+            key = repo_settings_key()
+        if forget_repo_settings(key):
+            success(f"Removed saved settings for: {key}")
+        else:
+            info(f"No saved settings for: {key}")
+        return
+
+    require_repo()
 
     destination_aliases = {
         "onlygitea": "gitea",
@@ -1488,11 +1726,36 @@ def cmd_flag(args: argparse.Namespace, config_path: Path | None = None) -> None:
         "default": None,
     }
 
+    def apply_destination(chosen: str | None) -> None:
+        set_push_restriction(chosen)
+        remember_repo_settings(destination=chosen)
+
+    def apply_auto_gitignore(no_au: bool) -> None:
+        set_no_au_gitignore(no_au)
+        remember_repo_settings(no_au_gitignore=no_au)
+
     def show_flags() -> None:
         current = get_push_restriction()
         info(f"Destination: {push_restriction_label(current)}")
         no_au = get_no_au_gitignore()
         info(f"Plugin auto-gitignore: {'disabled' if no_au else 'enabled'}")
+        profile = load_repos_config().get(repo_settings_key())
+        if isinstance(profile, dict):
+            last = profile.get(SAVED_LAST_PUSH_KEY)
+            if isinstance(last, dict):
+                parts = [
+                    p.strip()
+                    for p in str(last.get("targets", "")).replace("+", ",").split(",")
+                    if p.strip()
+                ]
+                pretty = " + ".join(parts) if parts else "?"
+                branch = last.get("branch") or "?"
+                when = last.get("at") or ""
+                msg = f"Last push: {pretty} (branch: {branch})"
+                if when:
+                    msg += f" at {when}"
+                info(msg)
+            hint("Saved profile: active (survives local deletion / re-clone)")
 
     if action in ("show", "status"):
         show_flags()
@@ -1506,7 +1769,7 @@ def cmd_flag(args: argparse.Namespace, config_path: Path | None = None) -> None:
         if value not in destination_aliases:
             raise GitaError("Usage: gita flag destination onlygitea|onlygit|both")
         chosen = destination_aliases[value]
-        set_push_restriction(chosen)
+        apply_destination(chosen)
         if chosen is None:
             success("Destination set to both.")
         else:
@@ -1518,11 +1781,11 @@ def cmd_flag(args: argparse.Namespace, config_path: Path | None = None) -> None:
         option = (getattr(args, "extra", None) or "").lower()
         if plugin in ("auto-gitignore", "auto_gitignore", "autogitignore", "gitignore"):
             if option in ("", "on", "enable", "enabled", "true", "1", "yes"):
-                set_no_au_gitignore(False)
+                apply_auto_gitignore(False)
             elif option in ("off", "disable", "disabled", "false", "0", "no"):
-                set_no_au_gitignore(True)
+                apply_auto_gitignore(True)
             elif option == "toggle":
-                set_no_au_gitignore(not get_no_au_gitignore())
+                apply_auto_gitignore(not get_no_au_gitignore())
             else:
                 raise GitaError("Usage: gita flag plugin auto-gitignore [on|off]")
             no_au = get_no_au_gitignore()
@@ -1534,12 +1797,12 @@ def cmd_flag(args: argparse.Namespace, config_path: Path | None = None) -> None:
 
     # Backward-compatible shortcuts
     if action in ("clear", "unset"):
-        set_push_restriction(None)
+        apply_destination(None)
         success("Destination set to both.")
         return
     if action == "set" and value in destination_aliases:
         chosen = destination_aliases[value]
-        set_push_restriction(chosen)
+        apply_destination(chosen)
         if chosen is None:
             success("Destination set to both.")
         else:
@@ -1547,7 +1810,7 @@ def cmd_flag(args: argparse.Namespace, config_path: Path | None = None) -> None:
         return
     if action in destination_aliases and not value:
         chosen = destination_aliases[action]
-        set_push_restriction(chosen)
+        apply_destination(chosen)
         if chosen is None:
             success("Destination set to both.")
         else:
@@ -1556,17 +1819,19 @@ def cmd_flag(args: argparse.Namespace, config_path: Path | None = None) -> None:
     if action in ("no-au-gitignore", "no_au_gitignore", "noautogitignore"):
         if value in ("", "on", "enable", "enabled", "true", "1", "yes", "off", "disable", "disabled", "false", "0", "no", "clear", "unset"):
             if value in ("off", "disable", "disabled", "false", "0", "no", "clear", "unset"):
-                set_no_au_gitignore(False)
+                apply_auto_gitignore(False)
             else:
                 # "gita flag no-au-gitignore" used to mean "disable it" - keep that meaning
-                set_no_au_gitignore(True)
+                apply_auto_gitignore(True)
             no_au = get_no_au_gitignore()
             success(f"Plugin auto-gitignore: {'disabled' if no_au else 'enabled'}.")
             return
         raise GitaError("Usage: gita flag plugin auto-gitignore [on|off]")
 
     raise GitaError(
-        "Usage: gita flag destination <onlygitea|onlygithub|both> | gita flag plugin auto-gitignore [on|off] | gita flag show"
+        "Usage: gita flag destination <onlygitea|onlygithub|both> | "
+        "gita flag plugin auto-gitignore [on|off] | gita flag show | "
+        "gita flag saved | gita flag forget [NAME]"
     )
 
 
@@ -1728,6 +1993,8 @@ def cmd_status(_: argparse.Namespace, config_path: Path | None = None) -> None:
         else:
             info("\nLast push: unknown (no gita push recorded yet)")
 
+    info(f"\nDestination: {push_restriction_label(get_push_restriction())}")
+
 
 def cmd_clone(args: argparse.Namespace, config_path: Path | None = None) -> None:
     source = args.repository.strip()
@@ -1744,6 +2011,7 @@ def cmd_clone(args: argparse.Namespace, config_path: Path | None = None) -> None
         raise GitaError(f"Directory {target} already exists; nothing will be overwritten.")
     git(["clone", remote, str(target)])
     success(f"Repository cloned: {target}")
+    apply_saved_repo_settings(target)
 
 
 def _is_git_repo(path: Path) -> bool:
@@ -1997,6 +2265,13 @@ def cmd_delete(args: argparse.Namespace, config_path: Path | None = None) -> Non
     if failures:
         raise GitaError("Delete failed: " + " | ".join(failures))
 
+    # Keep saved settings while the repo still exists on any configured remote.
+    applicable = {"Gitea"}
+    if config.get("github_user") and config.get("github_token"):
+        applicable.add("GitHub")
+    if applicable.issubset(set(deleted)) and forget_repo_settings(repo):
+        info(f"Removed saved settings for repo: {repo.lower()}")
+
 
 def cmd_git_delete(args: argparse.Namespace, config_path: Path | None = None) -> None:
     require_repo()
@@ -2109,17 +2384,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     flag_parser = subparsers.add_parser(
-        "flag", help="Show or set per-repo push settings (destination, plugins)"
+        "flag", help="Show or set per-repo push settings (destination, plugins, saved profiles)"
     )
     flag_parser.add_argument(
         "action",
         nargs="?",
-        help="Action: show, destination, plugin",
+        help="Action: show, destination, plugin, saved, forget",
     )
     flag_parser.add_argument(
         "value",
         nargs="?",
-        help="Value: destination target (onlygitea/onlygithub/both) or plugin name (auto-gitignore)",
+        help="Value: destination target (onlygitea/onlygithub/both), plugin name (auto-gitignore), or repo name for forget",
     )
     flag_parser.add_argument(
         "extra",

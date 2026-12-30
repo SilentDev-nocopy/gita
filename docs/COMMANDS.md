@@ -94,7 +94,10 @@ gita stat
 
 - Lists changed file names (from `git status --porcelain`).
 - Shows last commit summary/date when available.
-- Shows last gita push info when recorded.
+- Shows last gita push info when recorded (restored from the saved repo profile
+  after local deletion / re-clone).
+- Shows the active `destination` flag (`Gitea only`, `GitHub only`, or
+  `no restriction (both allowed)`).
 
 ## `gita clone <name-or-url>`
 
@@ -155,6 +158,9 @@ Notes:
   - Fine-grained PAT: repository access to that repo + **Administration: Read and write** (Metadata Read is required by GitHub)
 - If the repo owner/name is wrong or a fine-grained token cannot see the repo,
   GitHub may return `404`.
+- If deletion succeeds on **all** configured remotes, the saved per-repo profile
+  (`repos.json`) is removed as well. If the repo still exists on another target
+  or deletion partially fails, the saved settings are kept.
 
 ## `gita git-delete`
 
@@ -168,6 +174,8 @@ gita git-delete
 - Asks for explicit `yes/no` confirmation.
 - On success, the project remains on disk but is no longer a Git repository.
 - Does **not** delete remote repositories (use `gita delete` for that).
+- Does **not** remove saved per-repo `flag` / last-push settings; they are
+  restored when the repo is cloned/initialized again.
 
 ## `gita branch [add|remove|switch|list] [NAME]`
 
@@ -206,3 +214,14 @@ gita flag plugin auto-gitignore on
   - default is **enabled** (`on`)
   - `off` disables automatic `.gitignore` updates/untracking for this repo
   - `on` re-enables it (stored as `gita.noAuGitignore` internally)
+- Every setting is also saved in `~/.config/gita/repos.json` (see
+  [docs/CONFIG.md](CONFIG.md)), together with the last recorded push. Missing
+  local git config keys are restored from that profile on any gita command
+  inside the repo (including `gita init` and `gita clone`), so local deletion
+  followed by re-clone keeps all flags and `gita stat` history.
+- `gita flag show` also displays the saved last push and that a saved profile is
+  active.
+- `gita flag saved` lists all saved repo profiles (can be run outside a repo).
+- `gita flag forget [NAME]` removes one saved profile (defaults to the current
+  repo). `gita delete` removes it automatically once the repo is deleted from
+  all configured remotes; `gita git-delete` keeps it.

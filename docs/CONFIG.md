@@ -116,10 +116,46 @@ python3 -c "import json,os,pathlib; p=pathlib.Path(os.environ.get('GITA_CONFIG',
 
 ## Per-repo push settings (`gita flag`)
 
-`gita flag` stores local git config values:
+`gita flag` writes both local git config values and a durable profile in
+`~/.config/gita/repos.json` (override with `GITA_REPOS_CONFIG`, owner-only `0600`
+permissions), keyed by the lowercase repository name derived from `origin`:
 
-- `gita.pushTarget`: `gitea` or `github` (absence means `both` / no restriction)
-- `gita.noAuGitignore`: `true` disables automatic `.gitignore` updates/untracking on push
+```json
+{
+  "myrepo": {
+    "destination": "gitea",
+    "auto-gitignore": false,
+    "last_push": {
+      "branch": "main",
+      "targets": "Gitea,GitHub",
+      "at": "2026-12-30 12:00:00 CET"
+    }
+  }
+}
+```
+
+- `destination`: `gitea` or `github` (absence means `both` / no restriction)
+- `auto-gitignore`: `false` disables automatic `.gitignore` updates/untracking
+  on push (absence means enabled)
+- `last_push`: branch, targets and time of the last successful `gita push`,
+  updated automatically on every push
+
+Local git config keys used at runtime:
+
+- `gita.pushTarget` (from `destination`)
+- `gita.noAuGitignore` (`true` when `auto-gitignore` is `false`)
+- `gita.lastPushBranch`, `gita.lastPushTargets`, `gita.lastPushAt`
+
+Missing local keys are restored from `repos.json` on any gita command inside the
+repo (including `gita init` and `gita clone`), so deleting the local repo and
+re-cloning it restores the flags and the last-push info shown by `gita stat`
+and `gita flag show`. Repos that only had local git config values are migrated
+into `repos.json` automatically on their next gita command.
+
+Settings stay saved while the repository exists anywhere: `gita git-delete`
+keeps them, and `gita delete` removes them only once deletion succeeded on all
+configured remotes. Use `gita flag saved` to list profiles and
+`gita flag forget [NAME]` to remove one manually.
 
 Examples:
 
@@ -130,6 +166,8 @@ gita flag destination both
 gita flag plugin auto-gitignore off
 gita flag plugin auto-gitignore on
 gita flag show
+gita flag saved
+gita flag forget myrepo
 ```
 
 ## Auto-ignore patterns

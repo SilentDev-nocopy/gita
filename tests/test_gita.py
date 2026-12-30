@@ -86,6 +86,62 @@ def make_git(
     return fake, calls
 
 
+def make_stateful_git(
+    *,
+    remote_url: str = "gitea:SilentDev/Repo.git",
+    staged: bool = False,
+    upstream: bool = True,
+    status_files: list[str] | None = None,
+    last_commit: tuple[str, str] | None = ("Initial release", "2026-12-28"),
+    current_branch: str = "main",
+    branches: list[str] | None = None,
+):
+    """Git fake with an in-memory local config, so local deletion can be simulated."""
+    calls: list[list[str]] = []
+    local_config: dict[str, str] = {}
+    local_branches = list(branches) if branches is not None else ["main"]
+
+    def fake(args, check: bool = True, cwd=None):
+        calls.append(list(args))
+        if args[:2] == ["rev-parse", "--is-inside-work-tree"]:
+            return completed(args, 0, "true\n")
+        if args[:2] == ["rev-parse", "--show-toplevel"]:
+            return completed(args, 0, f"{cwd or Path.cwd()}\n")
+        if args[:3] == ["remote", "get-url", "origin"]:
+            return completed(args, 0, remote_url + "\n")
+        if args[:4] == ["config", "--get-all", "remote.origin.pushurl"]:
+            return completed(args, 0, "")
+        if args[:3] == ["config", "--local", "--get"]:
+            key = args[3]
+            return completed(args, 0, local_config[key] + "\n") if key in local_config else completed(args, 1, "")
+        if args[:3] == ["config", "--local", "--unset-all"]:
+            local_config.pop(args[3], None)
+            return completed(args, 0, "")
+        if args[:2] == ["config", "--local"] and len(args) == 4:
+            local_config[args[2]] = args[3]
+            return completed(args, 0, "")
+        if args[:2] == ["status", "--porcelain"]:
+            return completed(args, 0, "".join(f"{line}\n" for line in (status_files or [])))
+        if args[:1] == ["log"]:
+            if last_commit is None:
+                return completed(args, 128, "", "no commits yet\n")
+            return completed(args, 0, f"{last_commit[0]}\n{last_commit[1]}\n")
+        if args[0] == "diff" and "--quiet" in args:
+            return completed(args, 1 if staged else 0)
+        if "@{upstream}" in args:
+            return completed(args, 0 if upstream else 128, "origin/main\n" if upstream else "")
+        if args[:2] == ["rev-parse", "--abbrev-ref"]:
+            return completed(args, 0, f"{current_branch}\n")
+        if args[:3] == ["for-each-ref", "--format=%(refname:short)", "refs/heads"]:
+            return completed(args, 0, "".join(f"{b}\n" for b in local_branches))
+        if args[:2] == ["show-ref", "--verify"]:
+            name = args[-1].replace("refs/heads/", "")
+            return completed(args, 0 if name in local_branches else 1)
+        return completed(args, 0, "done\n")
+
+    return fake, calls, local_config
+
+
 class FakeResponse:
     def __init__(self, payload) -> None:
         self.payload = payload
@@ -124,7 +180,11 @@ class GitaTestCase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name)
         self.config_path = self.base / "config.json"
-        env = patch.dict(os.environ, {"GITA_CONFIG": str(self.config_path)})
+        self.repos_path = self.base / "repos.json"
+        env = patch.dict(
+            os.environ,
+            {"GITA_CONFIG": str(self.config_path), "GITA_REPOS_CONFIG": str(self.repos_path)},
+        )
         env.start()
         self.addCleanup(env.stop)
 
@@ -1331,6 +1391,209 @@ class UrlHelperTests(unittest.TestCase):
         self.assertEqual(
             gita.github_push_url("Octocat", "Repo"), "git@github.com:Octocat/Repo.git"
         )
+
+
+class SavedRepoSettingsTests(GitaTestCase):
+    """Per-repo flags and last-push info survive local deletion / re-clone."""
+
+    def test_flags_and_last_push_survive_local_delete_and_reclone(self) -> None:
+        self.write_config()
+        fake, calls, local_config = make_stateful_git(staged=True)
+        with patch.object(gita, "git", side_effect=fake):
+            code, _, err = self.run_cli(["flag", "destination", "onlygitea"])
+            self.assertEqual(code, 0, err)
+            code, _, err = self.run_cli(["flag", "plugin", "auto-gitignore", "off"])
+            self.assertEqual(code, 0, err)
+
+            profile = json.loads(self.repos_path.read_text(encoding="utf-8"))["repo"]
+            self.assertEqual(profile["destination"], "gitea")
+            self.assertIs(profile["auto-gitignore"], False)
+            self.assertNotIn("last_push", profile)
+
+            with patch("builtins.input", side_effect=["", "Initial commit"]):
+                code, _, err = self.run_cli(["push", "--to", "gitea"])
+            self.assertEqual(code, 0, err)
+
+            profile = json.loads(self.repos_path.read_text(encoding="utf-8"))["repo"]
+            self.assertEqual(profile["destination"], "gitea")
+            self.assertIs(profile["auto-gitignore"], False)
+            self.assertEqual(profile["last_push"]["branch"], "main")
+            self.assertEqual(profile["last_push"]["targets"], "Gitea")
+            self.assertIn("-", profile["last_push"]["at"])
+
+            # Simulate local deletion of the repo (all local git config is gone).
+            local_config.clear()
+            code, out, err = self.run_cli(["clone", "Repo"])
+            self.assertEqual(code, 0, err)
+            self.assertEqual(local_config["gita.pushTarget"], "gitea")
+            self.assertEqual(local_config["gita.noAuGitignore"], "true")
+            self.assertEqual(local_config["gita.lastPushTargets"], "Gitea")
+
+            code, out, err = self.run_cli(["stat"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("Last push: Gitea (branch: main)", out)
+            self.assertIn("Destination: Gitea only", out)
+
+            code, out, err = self.run_cli(["flag", "show"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("Destination: Gitea only", out)
+            self.assertIn("Plugin auto-gitignore: disabled", out)
+            self.assertIn("Last push: Gitea (branch: main)", out)
+
+            # Restriction is enforced again without re-setting the flag.
+            code, _, err = self.run_cli(["push", "--to", "github"])
+            self.assertEqual(code, 1)
+            self.assertIn("restricted to Gitea only", err)
+
+    def test_saved_settings_restore_on_any_gita_command(self) -> None:
+        self.write_config()
+        fake, _, local_config = make_stateful_git()
+        with patch.object(gita, "git", side_effect=fake):
+            code, _, err = self.run_cli(["flag", "destination", "onlygit"])
+            self.assertEqual(code, 0, err)
+            local_config.clear()
+
+            code, out, err = self.run_cli(["stat"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("Destination: GitHub only", out)
+            self.assertEqual(local_config["gita.pushTarget"], "github")
+
+    def test_default_flag_values_clear_saved_profile(self) -> None:
+        self.write_config()
+        fake, _, _ = make_stateful_git()
+        with patch.object(gita, "git", side_effect=fake):
+            self.run_cli(["flag", "destination", "onlygitea"])
+            self.run_cli(["flag", "plugin", "auto-gitignore", "off"])
+            self.assertIn("repo", json.loads(self.repos_path.read_text(encoding="utf-8")))
+
+            code, _, err = self.run_cli(["flag", "destination", "both"])
+            self.assertEqual(code, 0, err)
+            code, _, err = self.run_cli(["flag", "plugin", "auto-gitignore", "on"])
+            self.assertEqual(code, 0, err)
+            self.assertEqual(json.loads(self.repos_path.read_text(encoding="utf-8")), {})
+
+    def test_existing_local_only_settings_are_migrated_once(self) -> None:
+        self.write_config()
+        fake, _, local_config = make_stateful_git()
+        local_config.update(
+            {
+                "gita.pushTarget": "gitea",
+                "gita.noAuGitignore": "true",
+                "gita.lastPushBranch": "main",
+                "gita.lastPushTargets": "Gitea,GitHub",
+                "gita.lastPushAt": "2026-12-29 10:00:00 CET",
+            }
+        )
+        with patch.object(gita, "git", side_effect=fake):
+            code, out, err = self.run_cli(["stat"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("Last push: Gitea + GitHub (branch: main)", out)
+            self.assertIn("Destination: Gitea only", out)
+            profile = json.loads(self.repos_path.read_text(encoding="utf-8"))["repo"]
+            self.assertEqual(profile["destination"], "gitea")
+            self.assertIs(profile["auto-gitignore"], False)
+            self.assertEqual(profile["last_push"]["at"], "2026-12-29 10:00:00 CET")
+
+            local_config.clear()
+            code, out, err = self.run_cli(["stat"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("Last push: Gitea + GitHub (branch: main)", out)
+            self.assertEqual(local_config["gita.pushTarget"], "gitea")
+
+    def test_git_delete_keeps_profile_and_remote_delete_removes_it_when_gone(self) -> None:
+        self.write_config()
+        fake, _, local_config = make_stateful_git()
+        with patch.object(gita, "git", side_effect=fake):
+            self.run_cli(["flag", "destination", "onlygitea"])
+
+        git_dir = self.workdir / ".git"
+        git_dir.mkdir()
+        (git_dir / "config").write_text("x", encoding="utf-8")
+        with patch.object(gita, "git", side_effect=fake), patch(
+            "builtins.input", side_effect=["yes"]
+        ):
+            code, out, err = self.run_cli(["git-delete"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("repo", json.loads(self.repos_path.read_text(encoding="utf-8")))
+
+        def fake_urlopen(request, timeout=15):
+            return DummyResponse(200, None)
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen), patch(
+            "builtins.input", side_effect=["1", "repo", "yes"]
+        ):
+            code, out, err = self.run_cli(["delete"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("Removed saved settings for repo: repo", out)
+        self.assertEqual(json.loads(self.repos_path.read_text(encoding="utf-8")), {})
+
+    def test_delete_keeps_profile_while_github_copy_still_exists(self) -> None:
+        self.write_config(github_user="SilentDev", github_token="ghp_testtoken123456")
+        fake, _, _ = make_stateful_git()
+        with patch.object(gita, "git", side_effect=fake):
+            self.run_cli(["flag", "destination", "onlygitea"])
+
+        def fake_urlopen(request, timeout=15):
+            return DummyResponse(200, None)
+
+        # Only Gitea is deleted; GitHub copy may still exist -> keep profile.
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen), patch(
+            "builtins.input", side_effect=["1", "repo", "yes"]
+        ):
+            code, _, err = self.run_cli(["delete"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("repo", json.loads(self.repos_path.read_text(encoding="utf-8")))
+
+        # Both targets deleted -> remove profile.
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen), patch(
+            "builtins.input", side_effect=["3", "repo", "yes"]
+        ):
+            code, _, err = self.run_cli(["delete"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(self.repos_path.read_text(encoding="utf-8")), {})
+
+    def test_flag_saved_and_forget(self) -> None:
+        self.write_config()
+        fake, _, _ = make_stateful_git()
+        with patch.object(gita, "git", side_effect=fake):
+            code, out, err = self.run_cli(["flag", "saved"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("No saved repo settings", out)
+
+            self.run_cli(["flag", "destination", "onlygitea"])
+            code, out, err = self.run_cli(["flag", "saved"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("repo: destination: Gitea only", out)
+
+            code, out, err = self.run_cli(["flag", "forget", "repo"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("Removed saved settings for: repo", out)
+            code, out, err = self.run_cli(["flag", "saved"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("No saved repo settings", out)
+
+    def test_repos_file_has_owner_only_permissions(self) -> None:
+        self.write_config()
+        fake, _, _ = make_stateful_git()
+        with patch.object(gita, "git", side_effect=fake):
+            self.run_cli(["flag", "destination", "onlygitea"])
+        self.assertEqual(self.repos_path.stat().st_mode & 0o777, 0o600)
+
+    def test_setup_keeps_saved_repo_profiles(self) -> None:
+        self.write_config()
+        fake, _, _ = make_stateful_git()
+        with patch.object(gita, "git", side_effect=fake):
+            self.run_cli(["flag", "destination", "onlygitea"])
+        before = self.repos_path.read_text(encoding="utf-8")
+
+        with (
+            patch("builtins.input", side_effect=["", "", "", ""]),
+            patch("getpass.getpass", return_value=""),
+            patch.object(gita.GiteaClient, "get_user", return_value={"login": "SilentDev"}),
+        ):
+            code, _, err = self.run_cli(["setup"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.repos_path.read_text(encoding="utf-8"), before)
 
 
 if __name__ == "__main__":

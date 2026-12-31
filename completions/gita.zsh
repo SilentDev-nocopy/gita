@@ -61,7 +61,18 @@ _gita() {
             '1:action:(add remove switch list)' \
             '--remove[Remove the named branch]' \
             '(-h --help)'{-h,--help}'[Show help message and exit]' \
-            '2:branch name:'
+            '2:branch name:->branch_name'
+          case $state in
+            branch_name)
+              case $words[2] in
+                switch|remove)
+                  local -a branches
+                  branches=(${(f)"$(git for-each-ref --format='%(refname:short)' refs/heads 2>/dev/null)"})
+                  _describe -t branches 'local branch' branches
+                  ;;
+              esac
+              ;;
+          esac
           ;;
         flag)
           _arguments \

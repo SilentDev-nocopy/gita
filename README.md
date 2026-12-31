@@ -147,7 +147,8 @@ For command details and examples, see [docs/COMMANDS.md](docs/COMMANDS.md).
 
 ## Tab completion
 
-Static completions are in `completions/` (commands/flags; no dynamic repo-name
+Shell completions are in `completions/` (commands/flags; local branch names are
+completed dynamically for `gita branch switch/remove`; no dynamic repo-name
 lookup), plus directory completion for `gita full-check [PATH]`:
 
 - Bash: installed by `./install.sh` to

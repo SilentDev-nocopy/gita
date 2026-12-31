@@ -38,7 +38,20 @@ _gita_completions() {
             fi
             ;;
         branch)
-            COMPREPLY=( $(compgen -W "add remove switch list --remove -h --help" -- "$cur") )
+            local sub="${words[2]}"
+            if [[ $cword -eq 2 ]]; then
+                COMPREPLY=( $(compgen -W "add remove switch list --remove -h --help" -- "$cur") )
+            elif [[ "$sub" == "switch" || "$sub" == "remove" ]]; then
+                local branches
+                branches=$(git for-each-ref --format='%(refname:short)' refs/heads 2>/dev/null)
+                COMPREPLY=( $(compgen -W "${branches}" -- "$cur") )
+            elif [[ "$prev" == "--remove" ]]; then
+                local branches
+                branches=$(git for-each-ref --format='%(refname:short)' refs/heads 2>/dev/null)
+                COMPREPLY=( $(compgen -W "${branches}" -- "$cur") )
+            else
+                COMPREPLY=( $(compgen -W "--remove -h --help" -- "$cur") )
+            fi
             ;;
         flag)
             if [[ "$prev" == "destination" ]]; then

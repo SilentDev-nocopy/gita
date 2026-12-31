@@ -116,9 +116,33 @@ python3 -c "import json,os,pathlib; p=pathlib.Path(os.environ.get('GITA_CONFIG',
 
 ## Per-repo push settings (`gita flag`)
 
-`gita flag` writes both local git config values and a durable profile in
-`~/.config/gita/repos.json` (override with `GITA_REPOS_CONFIG`, owner-only `0600`
-permissions), keyed by the lowercase repository name derived from `origin`:
+Flag settings live in a **tracked `.gita.json` on the repository's main branch**
+(detected from `origin/HEAD`, `init.defaultBranch`, then `main`/`master`), so
+GitHub and Gitea carry them and every clone gets them:
+
+```json
+{
+  "destination": "gitea",
+  "auto-gitignore": false
+}
+```
+
+- `destination`: `gitea` or `github` (absence means `both` / no restriction)
+- `auto-gitignore`: `false` disables automatic `.gitignore` updates/untracking
+  on push (absence means enabled)
+- Default values are omitted; when no non-default flags remain, `.gita.json` is
+  removed in a commit.
+
+Flags can only be changed on the main branch. `gita flag` updates local git
+config, commits **only `.gita.json`** (`gita: ...`) and pushes that commit to the
+currently allowed destination(s). On any other branch it errors with a
+`gita branch switch <main>` hint; reading flags still works from every branch
+via `git show <main>:.gita.json`.
+
+`~/.config/gita/repos.json` (override with `GITA_REPOS_CONFIG`, owner-only
+`0600` permissions) keeps the **machine-local last push** and acts as a fallback
+for repos without `.gita.json`, keyed by the lowercase repository name derived
+from `origin`:
 
 ```json
 {
@@ -134,11 +158,8 @@ permissions), keyed by the lowercase repository name derived from `origin`:
 }
 ```
 
-- `destination`: `gitea` or `github` (absence means `both` / no restriction)
-- `auto-gitignore`: `false` disables automatic `.gitignore` updates/untracking
-  on push (absence means enabled)
 - `last_push`: branch, targets and time of the last successful `gita push`,
-  updated automatically on every push
+  updated automatically on every push (never by a flag commit)
 
 Local git config keys used at runtime:
 
@@ -146,13 +167,12 @@ Local git config keys used at runtime:
 - `gita.noAuGitignore` (`true` when `auto-gitignore` is `false`)
 - `gita.lastPushBranch`, `gita.lastPushTargets`, `gita.lastPushAt`
 
-Missing local keys are restored from `repos.json` on any gita command inside the
-repo (including `gita init` and `gita clone`), so deleting the local repo and
-re-cloning it restores the flags and the last-push info shown by `gita stat`
-and `gita flag show`. Repos that only had local git config values are migrated
-into `repos.json` automatically on their next gita command.
+Missing local keys are restored on any gita command inside the repo (including
+`gita init` and `gita clone`) from `<main>:.gita.json` first, then from
+`repos.json`. Repos that only had local git config values are migrated into
+`repos.json` automatically on their next gita command.
 
-Settings stay saved while the repository exists anywhere: `gita git-delete`
+Local profiles stay saved while the repository exists anywhere: `gita git-delete`
 keeps them, and `gita delete` removes them only once deletion succeeded on all
 configured remotes. Use `gita flag saved` to list profiles and
 `gita flag forget [NAME]` to remove one manually.

@@ -207,6 +207,9 @@ gita flag plugin auto-gitignore off
 gita flag plugin auto-gitignore on
 ```
 
+- Flags can only be changed on the main branch (`main`/`master`, detected from
+  `origin/HEAD` or `init.defaultBranch`); on another branch the command fails
+  with a `gita branch switch <main>` hint. Reading flags works on every branch.
 - `destination` controls where `push` is allowed to go (stored as `gita.pushTarget`):
   - `onlygitea` / `onlygit` (`onlygithub`) restrict push to that target.
   - `both` removes the restriction (default).
@@ -214,11 +217,16 @@ gita flag plugin auto-gitignore on
   - default is **enabled** (`on`)
   - `off` disables automatic `.gitignore` updates/untracking for this repo
   - `on` re-enables it (stored as `gita.noAuGitignore` internally)
-- Every setting is also saved in `~/.config/gita/repos.json` (see
-  [docs/CONFIG.md](CONFIG.md)), together with the last recorded push. Missing
-  local git config keys are restored from that profile on any gita command
-  inside the repo (including `gita init` and `gita clone`), so local deletion
-  followed by re-clone keeps all flags and `gita stat` history.
+- Each change writes a tracked `.gita.json` on the main branch, commits only
+  that file (`gita: ...`) and pushes the commit to the allowed destination(s),
+  so GitHub/Gitea and every clone carry the flags. Resetting a flag to its
+  default removes the key (and the file when empty) in a commit.
+- Local git config and `~/.config/gita/repos.json` (see
+  [docs/CONFIG.md](CONFIG.md)) are updated too; `repos.json` holds the
+  machine-local last push and serves as a fallback for repos without
+  `.gita.json`. Missing local keys are restored on any gita command inside the
+  repo (including `gita init` and `gita clone`), so local deletion followed by
+  re-clone keeps all flags and `gita stat` history.
 - `gita flag show` also displays the saved last push and that a saved profile is
   active.
 - `gita flag saved` lists all saved repo profiles (can be run outside a repo).

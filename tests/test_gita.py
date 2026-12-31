@@ -142,6 +142,91 @@ def make_stateful_git(
     return fake, calls, local_config
 
 
+def make_flag_file_git(
+    *,
+    remote_url: str = "gitea:SilentDev/Repo.git",
+    main_branch: str = "main",
+    current_branch: str = "main",
+    local_branches: list[str] | None = None,
+    committed_flags: dict | None = None,
+    pushurls: list[str] | None = None,
+):
+    """Git fake that models .gita.json committed on the main branch."""
+    calls: list[list[str]] = []
+    local_config: dict[str, str] = {}
+    state: dict[str, object] = {
+        "committed": committed_flags,
+        "pushes": [],
+        "commits": [],
+        "current_branch": current_branch,
+    }
+    branches = list(local_branches) if local_branches is not None else [main_branch]
+
+    def fake(args, check: bool = True, cwd=None):
+        calls.append(list(args))
+        active = state["current_branch"]
+        if args[:2] == ["rev-parse", "--is-inside-work-tree"]:
+            return completed(args, 0, "true\n")
+        if args[:2] == ["rev-parse", "--show-toplevel"]:
+            return completed(args, 0, f"{cwd or Path.cwd()}\n")
+        if args[:2] == ["rev-parse", "--abbrev-ref"]:
+            return completed(args, 0, f"{active}\n")
+        if args[:2] == ["symbolic-ref", "--short"]:
+            ref = args[2]
+            if ref == "refs/remotes/origin/HEAD":
+                return completed(args, 0, f"origin/{main_branch}\n")
+            return completed(args, 0, f"{active}\n")
+        if args[:2] == ["config", "--get"] and len(args) == 3:
+            return completed(args, 1, "")
+        if args[:3] == ["remote", "get-url", "origin"]:
+            return completed(args, 0, remote_url + "\n")
+        if args[:4] == ["config", "--get-all", "remote.origin.pushurl"]:
+            return completed(args, 0, "".join(f"{u}\n" for u in (pushurls or [])))
+        if args[:3] == ["config", "--local", "--get"]:
+            key = args[3]
+            return completed(args, 0, local_config[key] + "\n") if key in local_config else completed(args, 1, "")
+        if args[:3] == ["config", "--local", "--unset-all"]:
+            local_config.pop(args[3], None)
+            return completed(args, 0, "")
+        if args[:2] == ["config", "--local"] and len(args) == 4:
+            local_config[args[2]] = args[3]
+            return completed(args, 0, "")
+        if args[:2] == ["show-ref", "--verify"]:
+            name = args[-1].replace("refs/heads/", "")
+            return completed(args, 0 if name in branches else 1)
+        if args[:1] == ["show"]:
+            spec = args[1]
+            if spec == f"{main_branch}:{gita.GITA_CONFIG_FILE}" and state["committed"] is not None:
+                return completed(args, 0, json.dumps(state["committed"]) + "\n")
+            return completed(args, 128, "", "fatal: path does not exist\n")
+        if args[:2] == ["ls-files", "--error-unmatch"]:
+            return completed(args, 0 if state["committed"] is not None else 1)
+        if args[0] == "commit":
+            path = Path.cwd() / gita.GITA_CONFIG_FILE
+            if path.is_file():
+                state["committed"] = json.loads(path.read_text(encoding="utf-8"))
+            else:
+                state["committed"] = None
+            state["commits"].append(list(args))
+            return completed(args, 0, "[main abc1234] gita: flags\n")
+        if args[0] == "push":
+            state["pushes"].append(list(args))
+            return completed(args, 0, "done\n")
+        if args[:2] == ["status", "--porcelain"]:
+            return completed(args, 0, "")
+        if args[:1] == ["log"]:
+            return completed(args, 0, "Initial\n2026-12-30\n")
+        if args[0] == "diff" and "--quiet" in args:
+            return completed(args, 0)
+        if "@{upstream}" in args:
+            return completed(args, 0, f"origin/{main_branch}\n")
+        if args[:3] == ["for-each-ref", "--format=%(refname:short)", "refs/heads"]:
+            return completed(args, 0, "".join(f"{b}\n" for b in branches))
+        return completed(args, 0, "done\n")
+
+    return fake, calls, local_config, state
+
+
 class FakeResponse:
     def __init__(self, payload) -> None:
         self.payload = payload
@@ -1594,6 +1679,187 @@ class SavedRepoSettingsTests(GitaTestCase):
             code, _, err = self.run_cli(["setup"])
         self.assertEqual(code, 0, err)
         self.assertEqual(self.repos_path.read_text(encoding="utf-8"), before)
+
+
+class MainBranchFlagFileTests(GitaTestCase):
+    """Flags live in a tracked .gita.json on the main branch and sync via remotes."""
+
+    def test_flag_commits_and_pushes_gita_json_on_main(self) -> None:
+        self.write_config()
+        fake, _, local_config, state = make_flag_file_git()
+        with patch.object(gita, "git", side_effect=fake):
+            code, out, err = self.run_cli(["flag", "destination", "onlygitea"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("Committed .gita.json on main", out)
+            self.assertIn("Pushed .gita.json commit to Gitea", out)
+
+            path = self.workdir / gita.GITA_CONFIG_FILE
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"destination": "gitea"})
+            self.assertEqual(state["committed"], {"destination": "gitea"})
+            self.assertEqual(len(state["commits"]), 1)
+            self.assertEqual(state["commits"][0][-2:], ["--", ".gita.json"])
+            self.assertEqual(state["pushes"], [["push", "gitea:SilentDev/Repo.git", "main"]])
+
+            profile = json.loads(self.repos_path.read_text(encoding="utf-8"))["repo"]
+            self.assertEqual(profile["destination"], "gitea")
+            self.assertNotIn("last_push", profile)
+            self.assertNotIn("gita.lastPushTargets", local_config)
+
+            code, _, err = self.run_cli(["flag", "plugin", "auto-gitignore", "off"])
+            self.assertEqual(code, 0, err)
+            self.assertEqual(
+                json.loads(path.read_text(encoding="utf-8")),
+                {"destination": "gitea", "auto-gitignore": False},
+            )
+
+    def test_flag_changes_rejected_on_other_branch(self) -> None:
+        self.write_config()
+        fake, _, _, state = make_flag_file_git(local_branches=["main", "feature"])
+        state["current_branch"] = "feature"
+        with patch.object(gita, "git", side_effect=fake):
+            code, _, err = self.run_cli(["flag", "destination", "onlygitea"])
+            self.assertEqual(code, 1)
+            self.assertIn("only be changed on the main branch 'main'", err)
+            self.assertIn("gita branch switch main", err)
+            self.assertFalse((self.workdir / gita.GITA_CONFIG_FILE).exists())
+            self.assertEqual(state["commits"], [])
+            self.assertEqual(state["pushes"], [])
+            self.assertEqual(gita.load_repos_config(), {})
+
+    def test_flags_read_from_main_file_on_feature_branch(self) -> None:
+        self.write_config()
+        fake, _, local_config, state = make_flag_file_git(
+            committed_flags={"destination": "gitea", "auto-gitignore": False},
+            local_branches=["main", "feature"],
+        )
+        state["current_branch"] = "feature"
+        self.repos_path.write_text(
+            json.dumps(
+                {
+                    "repo": {
+                        "last_push": {
+                            "branch": "main",
+                            "targets": "Gitea",
+                            "at": "2026-12-30 10:00:00 CET",
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        with patch.object(gita, "git", side_effect=fake):
+            code, out, err = self.run_cli(["stat"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("Destination: Gitea only", out)
+            self.assertIn("Last push: Gitea (branch: main)", out)
+            self.assertEqual(local_config["gita.pushTarget"], "gitea")
+            self.assertEqual(local_config["gita.noAuGitignore"], "true")
+
+            profile = json.loads(self.repos_path.read_text(encoding="utf-8"))["repo"]
+            self.assertEqual(profile["destination"], "gitea")
+            self.assertIs(profile["auto-gitignore"], False)
+            self.assertEqual(profile["last_push"]["branch"], "main")
+
+            code, out, err = self.run_cli(["flag", "show"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("Flags synced from .gita.json on the main branch", out)
+
+    def test_default_flags_remove_gita_json_and_push(self) -> None:
+        self.write_config(github_user="SilentDev")
+        fake, calls, _, state = make_flag_file_git(
+            pushurls=["git@github.com:SilentDev/Repo.git"]
+        )
+        with patch.object(gita, "git", side_effect=fake):
+            code, _, err = self.run_cli(["flag", "destination", "onlygitea"])
+            self.assertEqual(code, 0, err)
+
+            code, out, err = self.run_cli(["flag", "destination", "both"])
+            self.assertEqual(code, 0, err)
+            self.assertFalse((self.workdir / gita.GITA_CONFIG_FILE).exists())
+            self.assertIsNone(state["committed"])
+            self.assertIn("rm --quiet -- .gita.json", calls_flat(calls))
+            self.assertEqual(
+                state["pushes"][-2:],
+                [
+                    ["push", "gitea:SilentDev/Repo.git", "main"],
+                    ["push", "git@github.com:SilentDev/Repo.git", "main"],
+                ],
+            )
+            self.assertEqual(json.loads(self.repos_path.read_text(encoding="utf-8")), {})
+
+    def test_main_branch_detected_from_origin_head_master(self) -> None:
+        self.write_config()
+        fake, _, _, state = make_flag_file_git(
+            main_branch="master",
+            current_branch="master",
+            local_branches=["master", "feature"],
+        )
+        with patch.object(gita, "git", side_effect=fake):
+            code, out, err = self.run_cli(["flag", "plugin", "auto-gitignore", "off"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("Committed .gita.json on master", out)
+            self.assertEqual(state["pushes"], [["push", "gitea:SilentDev/Repo.git", "master"]])
+
+            state["current_branch"] = "feature"
+            code, _, err = self.run_cli(["flag", "destination", "onlygitea"])
+            self.assertEqual(code, 1)
+            self.assertIn("main branch 'master'", err)
+            self.assertIn("gita branch switch master", err)
+
+    def test_main_file_overrides_stale_local_config(self) -> None:
+        self.write_config()
+        fake, _, local_config, state = make_flag_file_git(
+            committed_flags={"auto-gitignore": False}
+        )
+        local_config.update({"gita.pushTarget": "gitea", "gita.noAuGitignore": "true"})
+        self.repos_path.write_text(
+            json.dumps({"repo": {"destination": "gitea", "auto-gitignore": False}}),
+            encoding="utf-8",
+        )
+        with patch.object(gita, "git", side_effect=fake):
+            code, out, err = self.run_cli(["stat"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("Destination: no restriction (both allowed)", out)
+            self.assertNotIn("gita.pushTarget", local_config)
+            code, out, err = self.run_cli(["flag", "show"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("Plugin auto-gitignore: disabled", out)
+            self.assertEqual(local_config["gita.noAuGitignore"], "true")
+            profile = json.loads(self.repos_path.read_text(encoding="utf-8"))["repo"]
+            self.assertNotIn("destination", profile)
+            self.assertIs(profile["auto-gitignore"], False)
+
+    def test_flag_commit_does_not_overwrite_last_push(self) -> None:
+        self.write_config()
+        fake, calls, local_config, _ = make_flag_file_git()
+        last_push = {
+            "branch": "main",
+            "targets": "Gitea",
+            "at": "2026-12-30 10:00:00 CET",
+        }
+        self.repos_path.write_text(
+            json.dumps({"repo": {"last_push": last_push}}), encoding="utf-8"
+        )
+        with patch.object(gita, "git", side_effect=fake):
+            code, _, err = self.run_cli(["flag", "destination", "onlygitea"])
+            self.assertEqual(code, 0, err)
+            self.assertEqual(
+                json.loads(self.repos_path.read_text(encoding="utf-8"))["repo"]["last_push"],
+                last_push,
+            )
+            self.assertEqual(local_config["gita.lastPushAt"], last_push["at"])
+            self.assertFalse(
+                any(
+                    c[:3] == ["config", "--local", "gita.lastPushAt"]
+                    and len(c) == 4
+                    and c[3] != last_push["at"]
+                    for c in calls
+                )
+            )
+
+
+def calls_flat(calls: list[list[str]]) -> list[str]:
+    return [" ".join(call) for call in calls]
 
 
 if __name__ == "__main__":

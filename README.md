@@ -121,17 +121,20 @@ For command details and examples, see [docs/COMMANDS.md](docs/COMMANDS.md).
 - **`push` targets:** interactive choices are Gitea / GitHub / Both. GitHub push
   URL comes from an existing `origin` GitHub push URL (if present) or from the
   configured GitHub username (`git@github.com:<user>/<repo>.git`).
-- **Flags (`gita flag`):** per-repo settings stored both in local git config and
-  durably in `~/.config/gita/repos.json` (override with `GITA_REPOS_CONFIG`),
-  keyed by repository name.
+- **Flags (`gita flag`):** per-repo settings are stored in a tracked `.gita.json`
+  on the main branch (committed and pushed automatically, so GitHub/Gitea and
+  every clone carry them), plus local git config and `~/.config/gita/repos.json`
+  (override with `GITA_REPOS_CONFIG`).
   - `destination`: `onlygitea` / `onlygit` / `both` (default `both`).
   - `plugin auto-gitignore`: `on` / `off` (default `on`).
-  - The saved profile also records the last `gita push` (branch, targets, time),
-    so after local deletion and re-clone `gita stat` and `gita flag show` show
-    the last push and the active destination without re-setting anything.
-  - Settings are restored on any gita command inside the repo; they are kept
-    through `gita git-delete` and only removed by `gita delete` once the repo
-    is deleted from all configured remotes, or by `gita flag forget [NAME]`.
+  - Flags may only be changed on the main branch; on any other branch gita reads
+    `<main>:.gita.json` so feature branches cannot override them.
+  - `repos.json` records the last `gita push` (branch, targets, time), so after
+    local deletion and re-clone `gita stat` and `gita flag show` show the last
+    push and the active destination without re-setting anything.
+  - Local profiles are restored on any gita command inside the repo; they are
+    kept through `gita git-delete` and only removed by `gita delete` once the
+    repo is deleted from all configured remotes, or by `gita flag forget [NAME]`.
 - **Auto `.gitignore`:** on every `push`, gita appends missing common junk/cache
   patterns (from `ignore_patterns.txt`) and untracks already-tracked matching
   files before staging. Use `--no-au-gitignore` for a single push, or

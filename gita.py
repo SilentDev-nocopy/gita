@@ -207,6 +207,7 @@ def save_config(path: Path, config: dict[str, str]) -> None:
 
 REPOS_CONFIG_PATH = Path.home() / ".config" / "gita" / "repos.json"
 REPOS_CONFIG_ENV = "GITA_REPOS_CONFIG"
+GITA_CONFIG_FILE = ".gita.json"
 SAVED_DESTINATION_KEY = "destination"
 SAVED_AUTO_GITIGNORE_KEY = "auto-gitignore"
 SAVED_LAST_PUSH_KEY = "last_push"
@@ -357,12 +358,201 @@ def _local_settings_profile(cwd: Path | None = None) -> dict[str, Any]:
     return profile
 
 
+def _local_branch_exists(name: str, cwd: Path | None = None) -> bool:
+    result = git(["show-ref", "--verify", "--quiet", f"refs/heads/{name}"], check=False, cwd=cwd)
+    return result.returncode == 0
+
+
+def main_branch_name(root: Path | None = None) -> str:
+    """Detect the repository's main branch (origin/HEAD, init.defaultBranch, main/master)."""
+    head = git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], check=False, cwd=root)
+    if head.returncode == 0:
+        name = head.stdout.strip()
+        prefix = "origin/"
+        if name.startswith(prefix) and len(name) > len(prefix):
+            branch = name[len(prefix) :]
+            if _local_branch_exists(branch, cwd=root):
+                return branch
+    default = git(["config", "--get", "init.defaultBranch"], check=False, cwd=root)
+    default_name = default.stdout.strip() if default.returncode == 0 else ""
+    for candidate in (default_name, "main", "master"):
+        if candidate and _local_branch_exists(candidate, cwd=root):
+            return candidate
+    sym = git(["symbolic-ref", "--short", "HEAD"], check=False, cwd=root)
+    if sym.returncode == 0 and sym.stdout.strip():
+        return sym.stdout.strip()
+    return default_name or "main"
+
+
+def flag_profile_from_file(data: dict[str, Any]) -> dict[str, Any]:
+    """Keep only known, non-default flag values."""
+    profile: dict[str, Any] = {}
+    if data.get(SAVED_DESTINATION_KEY) in ("gitea", "github"):
+        profile[SAVED_DESTINATION_KEY] = data[SAVED_DESTINATION_KEY]
+    if data.get(SAVED_AUTO_GITIGNORE_KEY) is False:
+        profile[SAVED_AUTO_GITIGNORE_KEY] = False
+    return profile
+
+
+def current_flag_profile() -> dict[str, Any]:
+    """Build the tracked flag profile from the current local git config."""
+    profile: dict[str, Any] = {}
+    destination = get_push_restriction()
+    if destination in ("gitea", "github"):
+        profile[SAVED_DESTINATION_KEY] = destination
+    if get_no_au_gitignore():
+        profile[SAVED_AUTO_GITIGNORE_KEY] = False
+    return profile
+
+
+def ensure_main_branch_for_flags() -> str:
+    """Flag changes are only allowed on the main branch (canonical .gita.json)."""
+    root = repo_root()
+    branch = main_branch_name(root)
+    current = current_branch_name(allow_detached=True)
+    if current != branch:
+        switch = (
+            f"gita branch switch {branch}"
+            if _local_branch_exists(branch, cwd=root)
+            else f"git switch --create {branch}"
+        )
+        raise GitaError(
+            f"Flags can only be changed on the main branch '{branch}'. "
+            f"Run: {switch}"
+        )
+    return branch
+
+
+def read_main_flag_file(root: Path | None = None) -> dict[str, Any] | None:
+    """Read flags from <main>:.gita.json, regardless of the currently checked out branch."""
+    branch = main_branch_name(root)
+    result = git(["show", f"{branch}:{GITA_CONFIG_FILE}"], check=False, cwd=root)
+    if result.returncode != 0:
+        return None
+    try:
+        data = json.loads(result.stdout or "")
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    return flag_profile_from_file(data)
+
+
+def write_flag_file(profile: dict[str, Any], root: Path | None = None) -> tuple[bool, bool]:
+    """Update/remove .gita.json in the working tree. Returns (changed, removed)."""
+    root = root or repo_root()
+    path = root / GITA_CONFIG_FILE
+    clean = flag_profile_from_file(profile)
+    if not clean:
+        if path.exists():
+            path.unlink()
+            return True, True
+        return False, False
+    content = json.dumps(clean, indent=2, ensure_ascii=False) + "\n"
+    try:
+        existing = path.read_text(encoding="utf-8") if path.exists() else None
+    except OSError:
+        existing = None
+    if existing == content:
+        return False, False
+    path.write_text(content, encoding="utf-8")
+    return True, False
+
+
+def flag_push_destinations(config: dict[str, str], primary: str, restriction: str) -> list[tuple[str, str]]:
+    destinations: list[tuple[str, str]] = []
+    if restriction in ("gitea", "both"):
+        destinations.append(("Gitea", gitea_push_url(config, primary) if config else primary))
+    if restriction in ("github", "both"):
+        archive = configured_push_url(primary)
+        github_user = config.get("github_user")
+        if archive is None and github_user:
+            try:
+                archive = github_push_url(github_user, repo_name_from_url(primary))
+            except GitaError:
+                archive = None
+        if archive:
+            destinations.append(("GitHub", archive))
+    return destinations
+
+
+def commit_and_push_flag_file(
+    profile: dict[str, Any], message: str, config_path: Path | None = None
+) -> None:
+    """Commit .gita.json alone on the main branch and push it to the allowed targets."""
+    root = repo_root()
+    changed, removed = write_flag_file(profile, root)
+    if not changed:
+        return
+    tracked = git(["ls-files", "--error-unmatch", "--", GITA_CONFIG_FILE], check=False, cwd=root)
+    if removed and tracked.returncode != 0:
+        # An untracked local file was removed; there is nothing to commit or push.
+        return
+    branch = main_branch_name(root)
+    if removed:
+        git(["rm", "--quiet", "--", GITA_CONFIG_FILE], cwd=root)
+    else:
+        git(["add", "--", GITA_CONFIG_FILE], cwd=root)
+    git(["commit", "-m", message, "--", GITA_CONFIG_FILE], cwd=root)
+    success(f"Committed {GITA_CONFIG_FILE} on {branch}.")
+
+    try:
+        config = load_config(config_path)
+    except GitaError:
+        config = {}
+    primary = require_origin(cwd=root)
+    restriction = get_push_restriction() or "both"
+    destinations = flag_push_destinations(config, primary, restriction)
+    failures: list[str] = []
+    for label, url in destinations:
+        result = git(["push", url, branch], check=False, cwd=root)
+        if result.returncode == 0:
+            success(f"Pushed {GITA_CONFIG_FILE} commit to {label}: {url}")
+        else:
+            details = (result.stderr or result.stdout or "").strip()
+            warn(f"Push to {label} failed: {details}")
+            failures.append(label)
+    if failures:
+        raise GitaError(
+            "Flag settings commit was not pushed to: "
+            + ", ".join(failures)
+            + ". Run 'gita push' to retry."
+        )
+
+
 def apply_saved_repo_settings(root: Path | None = None) -> None:
-    """Fill missing local git config keys from the saved profile, or migrate local-only ones."""
+    """Restore flags from <main>:.gita.json (or saved profile) and last push from repos.json."""
     cwd = root or repo_root()
     key = repo_settings_key(cwd)
     data = load_repos_config()
-    if key not in data:
+    committed = read_main_flag_file(cwd)
+    if isinstance(committed, dict):
+        profile = dict(data.get(key, {}))
+        changed = False
+        for field in (SAVED_DESTINATION_KEY, SAVED_AUTO_GITIGNORE_KEY):
+            if field in committed:
+                if profile.get(field) != committed[field]:
+                    profile[field] = committed[field]
+                    changed = True
+            elif field in profile:
+                profile.pop(field)
+                changed = True
+        if changed:
+            if profile:
+                data[key] = profile
+            else:
+                data.pop(key, None)
+            try:
+                save_repos_config(data)
+            except GitaError as exc:
+                warn(str(exc))
+        # .gita.json on the main branch is authoritative, including for local
+        # config values left over from flags changed on another machine.
+        set_push_restriction(committed.get(SAVED_DESTINATION_KEY), cwd=cwd)
+        set_no_au_gitignore(committed.get(SAVED_AUTO_GITIGNORE_KEY) is False, cwd=cwd)
+    elif key in data:
+        profile = data[key]
+    else:
         migrated = _local_settings_profile(cwd=cwd)
         if migrated:
             data[key] = migrated
@@ -372,7 +562,6 @@ def apply_saved_repo_settings(root: Path | None = None) -> None:
                 warn(str(exc))
         return
 
-    profile = data[key]
     destination = profile.get(SAVED_DESTINATION_KEY)
     if destination in ("gitea", "github") and _local_git_value(PUSH_RESTRICTION_KEY, cwd=cwd) is None:
         set_push_restriction(destination, cwd=cwd)
@@ -1726,13 +1915,29 @@ def cmd_flag(args: argparse.Namespace, config_path: Path | None = None) -> None:
         "default": None,
     }
 
+    def apply_changes(
+        message: str,
+        *,
+        destination: str | None | object = _UNSET,
+        no_au_gitignore: bool | object = _UNSET,
+    ) -> None:
+        ensure_main_branch_for_flags()
+        if destination is not _UNSET:
+            set_push_restriction(destination if destination in ("gitea", "github") else None)
+        if no_au_gitignore is not _UNSET:
+            set_no_au_gitignore(bool(no_au_gitignore))
+        remember_repo_settings(destination=destination, no_au_gitignore=no_au_gitignore)
+        commit_and_push_flag_file(current_flag_profile(), message, config_path=config_path)
+
     def apply_destination(chosen: str | None) -> None:
-        set_push_restriction(chosen)
-        remember_repo_settings(destination=chosen)
+        apply_changes(
+            f"gita: set destination to {push_restriction_label(chosen)}",
+            destination=chosen,
+        )
 
     def apply_auto_gitignore(no_au: bool) -> None:
-        set_no_au_gitignore(no_au)
-        remember_repo_settings(no_au_gitignore=no_au)
+        state = "disabled" if no_au else "enabled"
+        apply_changes(f"gita: auto-gitignore {state}", no_au_gitignore=no_au)
 
     def show_flags() -> None:
         current = get_push_restriction()
@@ -1756,6 +1961,8 @@ def cmd_flag(args: argparse.Namespace, config_path: Path | None = None) -> None:
                     msg += f" at {when}"
                 info(msg)
             hint("Saved profile: active (survives local deletion / re-clone)")
+            if read_main_flag_file():
+                hint(f"Flags synced from {GITA_CONFIG_FILE} on the main branch")
 
     if action in ("show", "status"):
         show_flags()
